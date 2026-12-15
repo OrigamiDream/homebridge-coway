@@ -59,9 +59,13 @@ function page(content, overrides = {}) {
     }}});
 }
 
-for (const [name, ids, expected] of [
+const zeroCounters = {total_record: 0, total_page: 0, limit: 0, page: 0, prev_page: 0, next_page: 0};
+const noContent = {code: 'E9000', message: 'No Content', data: {content: [], page: zeroCounters}};
+
+for (const [name, ids, expected, deviceReply] of [
     ['partial inventory', ['AA'], 'unmapped'], ['all IDs matching', ['AA', 'BB'], 'unmapped'],
     ['different inventory', ['C'], 'unmapped'], ['empty with zero page and limit', [], 'empty'],
+    ['E9000 No Content on the first device page', [], 'empty', ok(noContent)],
     ['unknown shape', null, 'failed']
 ]) {
     test('Homebridge launch preserves both cached UUIDs and blocks writes for ' + name, async t => {
@@ -70,6 +74,7 @@ for (const [name, ids, expected] of [
         const config = {...regional, username: 'unused', password: 'unused'};
         const {cached, calls, changes, finish, log, legacy} = launch(t, root, config, url => {
             if (url === placesUrl) return page([place(101, ids?.length ?? 0)]);
+            if (deviceReply) return deviceReply;
             // Unverified nonempty rows must remain opaque, even if IDs appear to match.
             return ids ? page(ids.map(deviceId => ({deviceId}))) : ok({deviceInfos: []});
         });
@@ -123,6 +128,21 @@ test('place pagination advances once per page and checks every place before repo
 const repeated = page([place(1)], {total_record: 2, total_page: 2, limit: 1});
 for (const [name, replies, outcome] of [
     ['no places', [page([])], 'no_places'],
+    ['E9000 on places', [ok(noContent)], 'failed'],
+    ['E9000 on later places page', [repeated, ok(noContent)], 'failed'],
+    ['E9000 over HTTP error', [page([place(1)]), {status: 400, body: noContent}], 'failed'],
+    ['E9000 count conflict', [page([place(1, 1)]), ok(noContent)], 'incomplete'],
+    ...[
+        ['wrong message', {...noContent, message: 'No content'}],
+        ['missing data', {code: 'E9000', message: 'No Content'}],
+        ['nonempty', {...noContent, data: {...noContent.data, content: [{}]}}],
+        ['malformed content', {...noContent, data: {...noContent.data, content: ''}}],
+        ['missing page', {...noContent, data: {content: []}}],
+        ['missing counter', {...noContent, data: {content: [], page: {...zeroCounters, prev_page: undefined}}}],
+        ['string counter', {...noContent, data: {content: [], page: {...zeroCounters, limit: '0'}}}],
+        ...Object.keys(zeroCounters).map(field => ['nonzero ' + field,
+            {...noContent, data: {content: [], page: {...zeroCounters, [field]: 1}}}])
+    ].map(([name, body]) => ['E9000 ' + name, [page([place(1)]), ok(body)], 'failed']),
     ['HTTP failure', [{status: 400, body: {code: 'F1016', message: 'PRIVATE_ERROR'}}], 'failed'],
     ['business failure', [ok({...page([]).body, code: 'F1003', traceId: 'PRIVATE_TRACE'})], 'failed'],
     ['devices business failure', [page([place(1)]), ok({code: 'F1003', data: page([]).body.data})], 'failed'],

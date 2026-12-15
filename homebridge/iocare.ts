@@ -10,11 +10,15 @@ function count(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-// S1000 is required even on HTTP 200. Empty lists may report zero for both
-// page and limit. Do not turn a missing page, error or truncated list into zero.
-function parsePage(body: any, index: number) {
+// The first device page can use a specific no-content envelope instead of S1000.
+// Other business errors must never become an empty inventory.
+function parsePage(body: any, index: number, route: "places" | "devices") {
     const {content, page} = body?.data ?? {};
-    if (body?.code !== "S1000" || !Array.isArray(content) || !page ||
+    const noDevices = route === "devices" && index === 1 && body?.code === "E9000" &&
+        body.message === "No Content" && Array.isArray(content) && content.length === 0 &&
+        ["total_record", "total_page", "limit", "page", "prev_page", "next_page"]
+            .every(field => page?.[field] === 0);
+    if ((body?.code !== "S1000" && !noDevices) || !Array.isArray(content) || !page ||
         !count(page.total_record) || !count(page.total_page) || !count(page.page) || !count(page.limit)) {
         throw new Error("Unsupported IoCare response");
     }
@@ -54,7 +58,7 @@ export class IoCareDiscovery {
                 countryCode: "KR", langCd: "ko", timezoneId: "Asia/Seoul",
                 pageIndex: String(index), pageSize: String(PAGE_SIZE)
             });
-            const page = parsePage(await this.get(PLACES + "?" + query, pairing), index);
+            const page = parsePage(await this.get(PLACES + "?" + query, pairing), index, "places");
             if (page.pages > MAX_PLACE_PAGES || (index > 1 &&
                 (page.total !== expectedTotal || page.limit !== expectedLimit))) return "incomplete";
             expectedTotal = page.total;
@@ -73,7 +77,7 @@ export class IoCareDiscovery {
         // page without interpreting device fields or attempting state/control calls.
         for (const [placeId, reported] of places) {
             const url = PLACES + "/" + placeId + "/devices?pageIndex=1&pageSize=" + PAGE_SIZE;
-            const page = parsePage(await this.get(url, pairing), 1);
+            const page = parsePage(await this.get(url, pairing), 1, "devices");
             if (page.total !== reported) return "incomplete";
             if (page.content.length) return "unmapped";
         }
