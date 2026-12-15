@@ -43,7 +43,6 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
 
         if(!this.isConnected) {
             this.log.debug('Cannot refresh the accessory: %s', this.getPlatformAccessory().displayName);
-            this.log.debug('The accessory response:', responses);
             return;
         }
 
@@ -77,7 +76,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
             this.setOptionalCharacteristic(this.api.hap.Characteristic.CurrentRelativeHumidity, this.humiditySensorService, ctx.indoorAirQuality.humidity);
 
             // Temperature Sensors
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.CurrentRelativeHumidity, this.temperatureSensorService, ctx.indoorAirQuality.temperature);
+            this.setOptionalCharacteristic(this.api.hap.Characteristic.CurrentTemperature, this.temperatureSensorService, ctx.indoorAirQuality.temperature);
         });
     }
 
@@ -117,6 +116,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
         await super.configure();
 
         const responses = await this.refreshDevice();
+        await super.refresh(responses);
         if(this.isConnected) {
             const filterInfo = responses[EndpointPath.AIR_DEVICES_FILTER_INFO];
             const statusInfo = responses[EndpointPath.AIR_DEVICES_HOME];
@@ -156,7 +156,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     }
 
     getIndoorAirQuality(statusInfo: any): IndoorAirQuality {
-        const response = statusInfo["IAQ"];
+        const response = statusInfo?.IAQ ?? {};
         return {
             humidity: this.parseNullableFloat(response["humidity"]),
             pm25Density: this.parseNullableFloat(response["dustpm25"]),
@@ -167,7 +167,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     }
 
     getFilterInfos(filterInfo: any): FilterInfo[] {
-        const filters = filterInfo["filterList"] as any[];
+        const filters: any[] = Array.isArray(filterInfo?.filterList) ? filterInfo.filterList : [];
         return filters.map(filter => {
             return {
                 filterName: filter["filterName"],
@@ -204,7 +204,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                 callback(undefined);
             }));
 
-        if(typeof ctx.controlInfo.lightbulbInfo.brightness !== 'undefined') {
+        if(typeof ctx.controlInfo?.lightbulbInfo?.brightness !== 'undefined') {
             service.getCharacteristic(this.api.hap.Characteristic.Brightness)
                 .setProps({
                     format: this.api.hap.Formats.FLOAT,
@@ -391,7 +391,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
 
     registerAirQualityService(): Service {
         const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
-        const airQuality = ctx.indoorAirQuality;
+        const airQuality = ctx.indoorAirQuality ?? {};
 
         const service = this.ensureServiceAvailability(this.api.hap.Service.AirQualitySensor);
         service.getCharacteristic(this.api.hap.Characteristic.AirQuality)
@@ -425,8 +425,9 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
         service.getCharacteristic(this.api.hap.Characteristic.CurrentRelativeHumidity)
             .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
-                const airQuality = ctx.indoorAirQuality;
+                const airQuality = ctx.indoorAirQuality ?? {};
 
+                if (airQuality.humidity === undefined) return callback(new Error("Sensor unavailable"));
                 callback(undefined, airQuality.humidity);
             }));
         return service;
@@ -437,8 +438,9 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
         service.getCharacteristic(this.api.hap.Characteristic.CurrentTemperature)
             .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
-                const airQuality = ctx.indoorAirQuality;
+                const airQuality = ctx.indoorAirQuality ?? {};
 
+                if (airQuality.temperature === undefined) return callback(new Error("Sensor unavailable"));
                 callback(undefined, airQuality.temperature);
             }));
         return service;
@@ -548,7 +550,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
             }
             values.push(pm25Level);
         }
-        return Math.max(...values) as CharacteristicValue;
+        return values.length ? Math.max(...values) : this.api.hap.Characteristic.AirQuality.UNKNOWN;
     }
 
     getRotationSpeed(ctx: MarvelAirPurifierInterface) {
@@ -582,7 +584,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     }
 
     getLightbulbBrightnessPercentage(ctx: MarvelAirPurifierInterface): number | undefined {
-        if(typeof ctx.controlInfo.lightbulbInfo.brightness === 'undefined') {
+        if(typeof ctx.controlInfo?.lightbulbInfo?.brightness === 'undefined') {
             return undefined;
         }
         return ctx.controlInfo.lightbulbInfo.brightness * LIGHTBULB_BRIGHTNESS_UNIT; // int32

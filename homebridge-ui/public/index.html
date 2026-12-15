@@ -1,0 +1,110 @@
+<h4>Coway ID</h4>
+<p class="alert alert-warning">Signing in affects a real Coway account.
+  This preview checks device discovery only. Applying it disables HomeKit readings
+  and controls and removes the old sign-in fields from this configuration.</p>
+<p id="legacy" hidden>Legacy sign-in is being retired. Your configuration stays in place until you apply Coway ID.</p>
+<label for="client">Public client ID supplied by Coway</label>
+<input class="form-control mb-3" id="client" type="text" maxlength="256" spellcheck="false" autocomplete="off">
+<p role="status" aria-live="polite" id="status"></p>
+<section hidden id="approval" class="text-center mb-3">
+  <p>Open this address or scan the QR code. Compare the code on Coway’s page before approving.</p>
+  <a id="uri" target="_blank" rel="noopener noreferrer" style="overflow-wrap:anywhere"></a>
+  <strong id="code" class="d-block h3 my-2"></strong>
+  <img id="qr" hidden alt="Open the Coway approval page" width="224" height="224">
+  <p id="expiry"></p>
+</section>
+<button class="btn btn-primary" id="start" disabled>Sign in</button>
+<button class="btn btn-secondary" id="cancel" hidden>Cancel</button>
+<button class="btn btn-primary" id="apply" hidden>Apply Coway ID and save</button>
+<button class="btn btn-outline-danger" id="out" hidden>Sign out</button>
+<p class="mt-2 small">Keep this window open during pairing.</p>
+<script>
+(async () => {
+    const el = id => document.getElementById(id);
+    const client = el('client');
+    const labels = {
+        idle: 'Ready to pair.',
+        starting: 'Requesting a code…',
+        pending: 'Waiting for approval…',
+        connected: 'Signed in. Device access is limited to discovery.',
+        cancelled: 'Pairing cancelled.',
+        denied: 'Approval declined.',
+        expired: 'The code expired. Request a new code.',
+        invalid_client: 'Coway rejected the client ID. Check the value.',
+        invalid_grant: 'The grant is no longer valid. Sign in again.',
+        reconnect: 'The session ended. Sign in again.',
+        wrong_account: 'Different Coway account. The previous account is still selected. Sign out first to switch.',
+        other_client: 'A different client is paired. Enter its ID and sign out before switching.',
+        error: 'Could not complete the request. Check connectivity, the client ID and Homebridge storage.'
+    };
+    let blocks, saved, timer, generation = 0;
+    function render(result) {
+        const {phase, paired, bound, verificationUri, userCode, qr, expiresAt} = result;
+        const active = phase === 'starting' || phase === 'pending';
+        client.disabled = active;
+        el('status').textContent = labels[phase] || labels.error;
+        el('approval').hidden = phase !== 'pending';
+        el('uri').textContent = verificationUri || '';
+        if (verificationUri) el('uri').href = verificationUri;
+        else el('uri').removeAttribute('href');
+        el('code').textContent = userCode || '';
+        el('qr').hidden = !qr;
+        if (qr) el('qr').src = qr;
+        else el('qr').removeAttribute('src');
+        el('expiry').textContent = expiresAt ? 'Expires at ' + new Date(expiresAt).toLocaleTimeString() : '';
+        el('start').hidden = active;
+        el('start').disabled = !client.value.trim() || phase === 'other_client';
+        el('start').textContent = paired ? 'Re-authenticate' : phase === 'idle' ? 'Sign in' : 'Retry sign-in';
+        el('cancel').hidden = !active;
+        el('out').hidden = active || !bound;
+        el('apply').hidden = phase !== 'connected' || !paired || (saved.authMode === 'device' && saved.clientId === client.value.trim());
+        if (active) timer = setTimeout(() => request('status'), 1500);
+    }
+    async function request(action) {
+        clearTimeout(timer);
+        const seq = ++generation;
+        const clientId = client.value.trim();
+        if (!clientId) return render({phase: 'idle'});
+        client.disabled = true;
+        for (const id of ['start', 'cancel', 'apply', 'out']) el(id).disabled = true;
+        const result = await homebridge.request('/' + action, {clientId}).catch(() => ({phase: 'error'}));
+        if (seq !== generation) return;
+        for (const id of ['start', 'cancel', 'apply', 'out']) el(id).disabled = false;
+        render(result);
+    }
+    try {
+        blocks = await homebridge.getPluginConfig();
+        saved = blocks[0] || {platform: 'Coway'};
+        el('legacy').hidden = !(saved.username || saved.password);
+        client.value = saved.clientId || '';
+        client.oninput = () => {
+            clearTimeout(timer);
+            ++generation;
+            render({phase: 'idle'});
+            timer = setTimeout(() => request('status'), 400);
+        };
+        el('start').onclick = () => request('start');
+        el('cancel').onclick = () => request('cancel');
+        el('out').onclick = () => request('signOut');
+        el('apply').onclick = async () => {
+            el('apply').disabled = true;
+            const next = {...saved, authMode: 'device', clientId: client.value.trim()};
+            delete next.username;
+            delete next.password;
+            try {
+                await homebridge.updatePluginConfig([next, ...blocks.slice(1)]);
+                await homebridge.savePluginConfig();
+                saved = next;
+                el('legacy').hidden = el('apply').hidden = true;
+                el('status').textContent = 'Saved. Restart Homebridge to use Coway ID.';
+            } catch {
+                el('apply').disabled = false;
+                el('status').textContent = 'Could not save. Check the platform configuration before restarting.';
+            }
+        };
+        await request('status');
+    } catch {
+        el('status').textContent = labels.error;
+    }
+})();
+</script>

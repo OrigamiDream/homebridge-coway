@@ -1,4 +1,4 @@
-import {API, APIEvent, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig} from "homebridge";
+import {API, APIEvent, DynamicPlatformPlugin, HAPStatus, Logging, PlatformAccessory, PlatformConfig} from "homebridge";
 import {AccessToken, CowayService} from "./coway";
 import {CowayConfig} from "./interfaces/config";
 import {Accessory, AccessoryInterface} from "./accessories/accessory";
@@ -6,6 +6,10 @@ import {Constants, DeviceType, IoCareEndpoint} from "./enumerations";
 import {MarvelAirPurifier} from "./accessories/air-purifiers/marvel-air-purifier";
 import {DriverWaterPurifier} from "./accessories/water-purifiers/driver-water-purifier";
 import {Device} from "./interfaces/device";
+import {CowayId} from "./auth/coway-id";
+import {Reconnect} from "./auth/http";
+import {SessionStore, validClient} from "./auth/store";
+import {IoCareDiscovery} from "./iocare";
 import compareSemanticVersion from "semver-compare";
 
 type AccessoryTypes =
@@ -22,84 +26,122 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         [DeviceType.MARVEL_AIR_PURIFIER]: MarvelAirPurifier
     };
 
-    private accessToken?: AccessToken = undefined;
+    private accessToken?: AccessToken;
+    private readonly cachedIds: string[] = [];
+    private timer?: NodeJS.Timeout;
+    private stopped = false;
 
     constructor(private readonly log: Logging,
                 config: PlatformConfig,
                 private readonly api: API) {
 
         this.service = new CowayService(this.log);
-        this.config = this.parseCowayConfig(config);
+        api.on(APIEvent.SHUTDOWN, () => {
+            this.stopped = true;
+            clearTimeout(this.timer);
+        });
 
-        if(!this.config) {
-            this.log.warn("The coway config is not yet configured.");
+        const legacy = config.authMode === "legacy" ||
+            (config.authMode === undefined && config.clientId === undefined && config.username && config.password);
+        if (!legacy) {
+            if ((config.authMode !== undefined && config.authMode !== "device") || !validClient(config.clientId)) {
+                this.log.warn("Configure Coway ID in the plugin settings. Cached devices remain unavailable.");
+                return;
+            }
+            api.on(APIEvent.DID_FINISH_LAUNCHING, () => this.observePairing(config.clientId));
+            return;
+        }
+        this.log.warn("Using existing legacy password sign-in. Coway is retiring this method.");
+        if (!config.username || !config.password) {
+            this.log.warn("Legacy configuration is incomplete.");
             return;
         }
         const hapVersion = api.hap.HAPLibraryVersion();
-        if(compareSemanticVersion(hapVersion, "0.10.3") < 0) {
+        if (compareSemanticVersion(hapVersion, "0.10.3") < 0) {
             this.log.error("The HAP-NodeJS prerequisite version is 0.10.3. Currently on " + hapVersion);
             return;
         }
-
+        this.config = {username: config.username, password: config.password};
         api.on(APIEvent.DID_FINISH_LAUNCHING, async () => {
-            this.accessToken = await this.service.signIn(this.config);
-
-            const success = await this.configureCowayDevices();
-            if(success) {
-                await this.refreshDevicesParallel();
-                this.enqueueDeviceRefreshInterval();
-            } else {
-                // Enqueue shutting down in 30 seconds
-                this.log.warn("It seems something went wrong with Coway services. Restarting in 30 seconds.");
-                setTimeout(() => {
-                    process.exit(1);
-                }, 1000 * 30);
+            try {
+                this.accessToken = await this.service.signIn(this.config);
+                if (this.accessToken?.accessToken && await this.configureCowayDevices()) {
+                    await this.refreshDevicesParallel();
+                }
+            } catch {
+                this.log.warn("Legacy sign-in or discovery failed. Check Coway settings.");
             }
         });
     }
 
-    enqueueDeviceRefreshInterval() {
-        setInterval(async () => {
-            await this.refreshDevicesParallel();
-        }, 5 * 1000);
+    private async observePairing(clientId: string) {
+        const auth = new CowayId(new SessionStore(this.api.user.storagePath()));
+        const discovery = new IoCareDiscovery(auth, clientId);
+        let lastPairing: string | undefined;
+        let lastWarning: string | undefined;
+        const check = async () => {
+            try {
+                const session = await auth.authorized(clientId);
+                if (lastPairing !== session.pairing) {
+                    const result = await discovery.inspect(this.cachedIds);
+                    this.log.info("IoCare discovery found %d candidate IDs, %d overlapping %d cached devices.",
+                        result.candidates, result.overlap, this.cachedIds.length);
+                    this.log.warn("IoCare device mappings are unverified. Cached readings and controls are disabled.");
+                    lastPairing = session.pairing;
+                }
+                lastWarning = undefined;
+            } catch (error) {
+                const message = error instanceof Reconnect
+                    ? "Pair or reconnect Coway ID in plugin settings. Cached devices remain unavailable."
+                    : "Coway ID or IoCare response unavailable or unsupported. Cached devices remain unavailable.";
+                if (message !== lastWarning) this.log.warn(message);
+                lastWarning = message;
+            }
+            if (!this.stopped) this.timer = setTimeout(check, 60000);
+        };
+        await check();
     }
 
     async refreshDevicesParallel() {
-        const queues = [];
-        for(const accessory of this.accessories) {
-            for(const endpoint of accessory.getEndpoints()) {
-                queues.push(accessory.retrieveDeviceState(endpoint));
-            }
+        try {
+            await Promise.all(this.accessories.map(async accessory => {
+                if (accessory.getPlatformAccessory().context.configured) {
+                    await accessory.refresh(await accessory.refreshDevice());
+                }
+            }));
+        } catch {
+            this.log.warn("Could not refresh a Coway device.");
         }
-        const responses = await Promise.all(queues);
-        for(const accessory of this.accessories) {
-            const awaits = responses.splice(0, accessory.getEndpoints().length);
-            await accessory.refresh(accessory.zipEndpointResponses(awaits));
-        }
+        if (!this.stopped) this.timer = setTimeout(() => this.refreshDevicesParallel(), 5000);
     }
 
-    parseCowayConfig(config: PlatformConfig): CowayConfig | undefined {
-        for(const key in config) {
-            const value = config[key];
-            if(value === undefined || !value) {
-                return undefined;
+    // A cached HAP characteristic with no listener can accept a write locally.
+    // Fail closed until a compatible driver can handle the device.
+    private setUnavailable(accessory: PlatformAccessory, unavailable: boolean) {
+        const reject = () => { throw new this.api.hap.HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE); };
+        for (const service of accessory.services) {
+            if (service.UUID === this.api.hap.Service.AccessoryInformation.UUID) continue;
+            for (const characteristic of service.characteristics) {
+                if (unavailable) characteristic.onGet(reject).onSet(reject);
+                else {
+                    characteristic.removeOnGet();
+                    characteristic.removeOnSet();
+                }
             }
         }
-        return config as any as CowayConfig;
     }
 
     configureAccessory(platformAccessory: PlatformAccessory) {
+        this.setUnavailable(platformAccessory, true);
         const context = platformAccessory.context as AccessoryInterface;
+        if (context.deviceInfo?.barcode) this.cachedIds.push(context.deviceInfo.barcode);
+        if (!this.config) return;
+
         const accessoryType = this.accessoryRegistry[<DeviceType> context.deviceType];
-        if(!accessoryType) {
-            this.log.warn("Failed to reconfigure %s", platformAccessory.displayName);
-            return;
-        }
+        if (!accessoryType || !context.deviceInfo?.barcode) return;
         const accessory = new accessoryType(this.log, this.api, context.deviceInfo, this.service, platformAccessory);
         this.accessories.push(accessory);
-
         platformAccessory.context.configured = false;
-        this.log.info("Configuring cached accessory: %s", platformAccessory.displayName);
     }
 
     async checkAndRefreshDevicesOnline(devices: Device[]) {
@@ -122,7 +164,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         }, this.accessToken).catch((error) => {
             return error.response;
         });
-        if(!response.data?.deviceInfos) {
+        if(!Array.isArray(response?.data?.deviceInfos)) {
             this.log.error('Coway service is offline.');
             return false;
         }
@@ -138,21 +180,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
             await this.addAccessory(device);
         }
 
-        const accessoriesToRemove = [];
-        for(let i = 0; i < this.accessories.length; i++) {
-            const accessory = this.accessories[i];
-            const platformAccessory = accessory.getPlatformAccessory();
-            if(!platformAccessory.context.configured) {
-                accessoriesToRemove.push(accessory);
-            }
-        }
-        if(accessoriesToRemove.length) {
-            accessoriesToRemove.forEach(accessory => {
-                this.log.info('Removing accessory:', accessory.getPlatformAccessory().displayName);
-                this.accessories.splice(this.accessories.indexOf(accessory), 1);
-            });
-            this.api.unregisterPlatformAccessories(Constants.PLUGIN_NAME, Constants.PLATFORM_NAME, accessoriesToRemove.map(accessory => accessory.getPlatformAccessory()));
-        }
+        // Page zero is never proof of removal. Leave unmatched entries unavailable.
         return true;
     }
 
@@ -173,7 +201,6 @@ export class CowayPlatform implements DynamicPlatformPlugin {
             this.accessories.push(accessory);
 
             accessory.configureCredentials(this.config!, this.accessToken!);
-            await accessory.refresh(await accessory.refreshDevice());
             await accessory.configure();
 
             platformAccessory.context.configured = true;
@@ -182,8 +209,15 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         } else {
             this.log.info("Restoring existing accessory: %s (%s)", deviceInfo.dvcNick, deviceInfo.prodName);
             for (const accessory of this.accessories.filter(accessory => accessory.getPlatformAccessory().UUID === uuid)) {
+                const context = accessory.getPlatformAccessory().context;
+                if (context.deviceType !== deviceType || context.deviceInfo.barcode !== deviceInfo.barcode ||
+                    (context.deviceInfo.mbrSeq && context.deviceInfo.mbrSeq !== deviceInfo.mbrSeq)) {
+                    this.log.warn("Cached device identity changed. Controls remain disabled.");
+                    continue;
+                }
                 accessory.configureCredentials(this.config!, this.accessToken!);
                 await accessory.configure();
+                this.setUnavailable(accessory.getPlatformAccessory(), false);
 
                 const platformAccessory = accessory.getPlatformAccessory();
                 platformAccessory.context.init = false;

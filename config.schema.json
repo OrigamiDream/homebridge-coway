@@ -2,20 +2,19 @@
   "pluginAlias": "Coway",
   "pluginType": "platform",
   "singular": true,
-  "headerDisplay": "Homebridge plugin for the Coway purifiers",
-  "footerDisplay": "For detailed description, see the [GitHub](https://github.com/OrigamiDream/homebridge-coway)",
+  "customUi": true,
+  "headerDisplay": "Pair with Coway ID in the Homebridge plugin settings.",
   "schema": {
     "type": "object",
     "properties": {
-      "username": {
-        "description": "The username of the Coway account",
+      "authMode": {
         "type": "string",
-        "required": true
+        "enum": ["device", "legacy"],
+        "description": "Coway ID device pairing or an existing legacy configuration"
       },
-      "password": {
-        "description": "The password of the Coway account",
+      "clientId": {
         "type": "string",
-        "required": true
+        "description": "Public client ID assigned by Coway"
       }
     }
   }
