@@ -1,6 +1,7 @@
 import {request} from "node:https";
 
-export const ISSUER = "https://id.coway.com/r2/authorization";
+export const PROVIDER_ORIGIN = "https://id.coway.com";
+export const DISCOVERY_URL = PROVIDER_ORIGIN + "/r2/authorization/.well-known/openid-configuration";
 export const IOCARE = "https://iocare.iotsvc.coway.com";
 export const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
@@ -21,7 +22,7 @@ export class Reconnect extends Error {}
 export function providerUrl(value: unknown): string {
     if (typeof value !== "string") throw new Error("Missing provider URL");
     const url = new URL(value);
-    if (url.origin !== new URL(ISSUER).origin || url.username || url.password || url.hash) {
+    if (url.origin !== PROVIDER_ORIGIN || url.username || url.password || url.hash) {
         throw new Error("Unsafe provider URL");
     }
     return url.href;

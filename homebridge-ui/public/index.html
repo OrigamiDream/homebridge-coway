@@ -30,19 +30,27 @@
         cancelled: 'Pairing cancelled.',
         denied: 'Approval declined.',
         expired: 'The code expired. Request a new code.',
-        invalid_client: 'Coway rejected the client ID. Check the value.',
+        invalid_client: 'Check the public client ID and try again.',
         invalid_grant: 'The grant is no longer valid. Sign in again.',
         reconnect: 'The session ended. Sign in again.',
         wrong_account: 'Different Coway account. The previous account is still selected. Sign out first to switch.',
         other_client: 'A different client is paired. Enter its ID and sign out before switching.',
         error: 'Could not complete the request. Check connectivity, the client ID and Homebridge storage.'
     };
+    const errors = {
+        discovery: 'Could not load or validate Coway ID sign-in settings. Check the bridge connection and plugin version.',
+        authorization: 'Could not obtain a pairing code. Check the public client ID and try again.',
+        polling: 'Could not check approval with Coway ID. Request a new code and try again.',
+        verification: 'Could not verify the Coway ID response. Check the bridge clock and connection, then try again.',
+        storage: 'Could not access the Coway session. Check Homebridge storage permissions and available disk space.'
+    };
     let blocks, saved, timer, generation = 0;
     function render(result) {
         const {phase, paired, bound, verificationUri, userCode, qr, expiresAt} = result;
         const active = phase === 'starting' || phase === 'pending';
         client.disabled = active;
-        el('status').textContent = labels[phase] || labels.error;
+        const message = phase === 'error' ? errors[result.stage] : labels[phase];
+        el('status').textContent = message || labels.error;
         el('approval').hidden = phase !== 'pending';
         el('uri').textContent = verificationUri || '';
         if (verificationUri) el('uri').href = verificationUri;

@@ -12,7 +12,8 @@ class CowaySettings extends HomebridgePluginUiServer {
         let queue = Promise.resolve();
         for (const action of ['start', 'status', 'cancel', 'signOut']) {
             this.onRequest('/' + action, ({ clientId }) => {
-                if (!flow || !validClient(clientId)) return { phase: 'error' };
+                if (!flow) return { phase: 'error', stage: 'storage' };
+                if (!validClient(clientId)) return { phase: 'invalid_client' };
                 queue = queue.then(() => flow[action](clientId)).catch(() => ({ phase: 'error' }));
                 return queue;
             });

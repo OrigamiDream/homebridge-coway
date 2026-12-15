@@ -1,7 +1,19 @@
 import {createHash, randomUUID} from "node:crypto";
 import {createLocalJWKSet, jwtVerify} from "jose";
-import {DEVICE_GRANT, ISSUER, providerUrl, Reconnect, send, Send, success} from "./http";
+import {DEVICE_GRANT, DISCOVERY_URL, PROVIDER_ORIGIN, providerUrl, Reconnect, send, Send, success} from "./http";
 import {Session, SessionStore} from "./store";
+
+// Coway publishes metadata under /r2/authorization but identifies the
+// provider and its ID tokens by the exact root URL, without a trailing slash.
+const EXPECTED_ISSUER = PROVIDER_ORIGIN;
+
+interface DiscoveredProvider {
+    issuer: typeof EXPECTED_ISSUER;
+    authorize: string;
+    token: string;
+    revoke: string;
+    keys: string;
+}
 
 export function seconds(value: unknown): number {
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 ||
@@ -19,11 +31,13 @@ export class CowayId {
 
     constructor(readonly store: SessionStore, readonly request: Send = send) {}
 
-    async discover(signal?: AbortSignal) {
-        const metadata = success(await this.request(ISSUER + "/.well-known/openid-configuration", {signal}));
-        if (metadata.issuer !== ISSUER || !Array.isArray(metadata.grant_types_supported) ||
+    async discover(signal?: AbortSignal): Promise<DiscoveredProvider> {
+        const metadata = success(await this.request(DISCOVERY_URL, {signal}));
+        const issuer: unknown = metadata.issuer;
+        if (issuer !== EXPECTED_ISSUER || !Array.isArray(metadata.grant_types_supported) ||
             !metadata.grant_types_supported.includes(DEVICE_GRANT)) throw new Error("Unsupported provider");
         return {
+            issuer,
             authorize: providerUrl(metadata.device_authorization_endpoint),
             token: providerUrl(metadata.token_endpoint),
             revoke: providerUrl(metadata.revocation_endpoint),
@@ -31,7 +45,7 @@ export class CowayId {
         };
     }
 
-    async session(data: any, keys: string, clientId: string, deviceId: string,
+    async session(data: any, provider: DiscoveredProvider, clientId: string, deviceId: string,
                   previous?: Session, signal?: AbortSignal): Promise<Session> {
         const now = Date.now();
         if (data.token_type?.toLowerCase() !== "bearer") throw new Error("Expected bearer token");
@@ -39,10 +53,10 @@ export class CowayId {
         const refresh = required(data.refresh_token === undefined ? previous?.refresh : data.refresh_token);
         let account = previous?.account;
         if (!previous || data.id_token !== undefined) {
-            const jwks = success(await this.request(keys, {signal}));
+            const jwks = success(await this.request(provider.keys, {signal}));
             const {payload} = await jwtVerify(required(data.id_token), createLocalJWKSet(jwks), {
                 algorithms: ["RS256", "PS256", "ES256"],
-                issuer: ISSUER, audience: clientId, requiredClaims: ["exp", "iat", "sub"]
+                issuer: provider.issuer, audience: clientId, requiredClaims: ["exp", "iat", "sub"]
             });
             if ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1)) &&
                 payload.azp !== clientId) throw new Error("Unexpected authorized party");
@@ -118,7 +132,7 @@ export class CowayId {
             if ((reply.status === 400 || reply.status === 401) && reply.body?.error === "invalid_grant") {
                 return commit();
             }
-            const next = await this.session(success(reply), endpoints.keys, clientId, old.deviceId, old);
+            const next = await this.session(success(reply), endpoints, clientId, old.deviceId, old);
             return commit(next);
         });
         this.refreshing = {revision: snapshot.revision, promise};

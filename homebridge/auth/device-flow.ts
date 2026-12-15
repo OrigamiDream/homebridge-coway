@@ -8,8 +8,11 @@ import {validClient} from "./store";
 type Phase = "idle" | "starting" | "pending" | "connected" | "cancelled" | "expired" | "denied" |
     "invalid_client" | "invalid_grant" | "reconnect" | "wrong_account" | "other_client" | "error";
 
+type ErrorStage = "discovery" | "authorization" | "polling" | "verification" | "storage";
+
 interface Progress {
     phase: Phase;
+    stage?: ErrorStage;
     verificationUri?: string;
     userCode?: string;
     qr?: string;
@@ -106,13 +109,15 @@ export class DeviceFlow {
 
     private async run(flow: Flow, deviceId: string) {
         const {signal} = flow.controller;
+        let stage: ErrorStage = "discovery";
         const finish = (phase: Phase) => {
-            if (!signal.aborted) flow.progress = {phase};
+            if (!signal.aborted) flow.progress = phase === "error" ? {phase, stage} : {phase};
         };
         let deadline: NodeJS.Timeout | undefined;
         try {
             const endpoints = await this.id.discover(signal);
             if (signal.aborted) return;
+            stage = "authorization";
             const start = await this.id.request(endpoints.authorize, {signal, form: {
                 client_id: flow.clientId, scope: "openid offline_access device",
                 device_id: deviceId, device_name: "Homebridge Coway"
@@ -141,7 +146,9 @@ export class DeviceFlow {
             while (!signal.aborted && Date.now() < expiresAt) {
                 await this.pause(Math.min(delay, expiresAt - Date.now()), signal);
                 if (signal.aborted || Date.now() >= expiresAt) break;
+                stage = "storage";
                 if ((await this.id.store.read())?.pending !== flow.id) return finish("cancelled");
+                stage = "polling";
                 let reply: Reply;
                 try {
                     reply = await this.id.request(endpoints.token, {signal, form: {
@@ -159,9 +166,11 @@ export class DeviceFlow {
                 if ((reply.status === 400 || reply.status === 429) && reply.body?.error === "slow_down") {
                     interval += 5000;
                 } else if (reply.status === 200) {
-                    const session = await this.id.session(success(reply), endpoints.keys, flow.clientId, deviceId,
+                    stage = "verification";
+                    const session = await this.id.session(success(reply), endpoints, flow.clientId, deviceId,
                         undefined, signal);
                     if (signal.aborted) return;
+                    stage = "storage";
                     flow.commit = this.id.store.update<Phase>(state => {
                         if (signal.aborted || state.pending !== flow.id || state.deviceId !== deviceId) {
                             return "cancelled";

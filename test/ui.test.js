@@ -52,6 +52,16 @@ test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, r
     assert.equal(messages[0].path, '/status');
     assert.equal(await store.read(), undefined);
     const next = async () => { if (tick) await tick(); };
+    elements.client.value = 'synthetic-rejected';
+    elements.client.oninput();
+    await elements.start.onclick();
+    await until(async () => {await next(); return !elements.start.hidden;});
+    assert.match(elements.status.textContent, /obtain a pairing code/);
+    assert.doesNotMatch(elements.status.textContent, /PRIVATE_|synthetic-rejected/);
+    assert.equal(elements.approval.hidden, true);
+
+    elements.client.value = clientId;
+    elements.client.oninput();
     await elements.start.onclick();
     await until(async () => {await next(); return !elements.approval.hidden;});
     assert.equal(elements.code.textContent, 'TEST-CODE');

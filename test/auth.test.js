@@ -8,8 +8,48 @@ const { SessionStore } = require('../dist/auth/store');
 const { DeviceFlow } = require('../dist/auth/device-flow');
 const { Reconnect, TransportError, send } = require('../dist/auth/http');
 const { IoCareDiscovery } = require('../dist/iocare');
-const {clientId, metadata, code, tokens, ok, failure, provider, gate, until, fixture,
+const {clientId, discoveryUrl, metadata, code, tokens, ok, failure, provider, gate, until, fixture,
     ISSUER, IOCARE, DEVICE_GRANT} = require('./fixtures');
+
+test('path-based discovery accepts the exact root issuer and reaches device authorization', async t => {
+    const calls = [];
+    const {pair} = fixture(t, (url, opts) => {
+        calls.push(url);
+        return provider(url, opts);
+    });
+    assert.equal((await pair()).phase, 'connected');
+    assert.deepEqual(calls, [discoveryUrl, metadata.device_authorization_endpoint,
+        metadata.token_endpoint, metadata.jwks_uri]);
+});
+
+test('untrusted discovery stops before authorization and exposes only a safe error stage', async t => {
+    for (const issuer of [ISSUER + '/', ISSUER + '/r2/authorization', ISSUER + '/other', 'https://example.org']) {
+        const calls = [];
+        const {pair, store} = fixture(t, url => {
+            calls.push(url);
+            return ok({...metadata, issuer, error_description: 'PRIVATE_PROVIDER_DETAIL'});
+        });
+        assert.deepEqual(await pair(), {phase: 'error', stage: 'discovery', paired: false, bound: false});
+        assert.deepEqual(calls, [discoveryUrl]);
+        assert.equal((await store.read()).session, undefined);
+    }
+});
+
+test('a valid signature with a different issuer cannot pair or replace a session on refresh', async t => {
+    const bad = await tokens('alice', clientId, undefined, ISSUER + '/r2/authorization');
+    let invalid = true;
+    const {pair, auth, store} = fixture(t, (url, opts) =>
+        invalid && url === metadata.token_endpoint ? ok(bad) : provider(url, opts));
+    assert.deepEqual(await pair(), {phase: 'error', stage: 'verification', paired: false, bound: false});
+    assert.equal((await store.read()).session, undefined);
+    invalid = false;
+    assert.equal((await pair()).phase, 'connected');
+    await store.update(state => {state.session.expiresAt = 1;});
+    const before = await store.read();
+    invalid = true;
+    await assert.rejects(auth.authorized(clientId), {code: 'ERR_JWT_CLAIM_VALIDATION_FAILED', claim: 'iss'});
+    assert.deepEqual(await store.read(), before);
+});
 
 test('explicit start, exact fields, single poller, interval, slow_down, backoff, restart and sign-out', async t => {
     const calls = [], delays = [];
