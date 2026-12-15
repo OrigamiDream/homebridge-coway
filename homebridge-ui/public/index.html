@@ -5,6 +5,11 @@
 <p id="legacy" hidden>Legacy sign-in is being retired. Your configuration stays in place until you apply Coway ID.</p>
 <label for="client">Public client ID supplied by Coway</label>
 <input class="form-control mb-3" id="client" type="text" maxlength="256" spellcheck="false" autocomplete="off">
+<label for="region">IoCare region</label>
+<select class="form-control mb-3" id="region">
+  <option value="">Select a region for discovery</option>
+  <option value="KOR">Korea (KOR)</option>
+</select>
 <p role="status" aria-live="polite" id="status"></p>
 <section hidden id="approval" class="text-center mb-3">
   <p>Open this address or scan the QR code. Compare the code on Coway’s page before approving.</p>
@@ -22,6 +27,7 @@
 (async () => {
     const el = id => document.getElementById(id);
     const client = el('client');
+    const region = el('region');
     const labels = {
         idle: 'Ready to pair.',
         starting: 'Requesting a code…',
@@ -44,6 +50,13 @@
         verification: 'Could not verify the Coway ID response. Check the bridge clock and connection, then try again.',
         storage: 'Could not access the Coway session. Check Homebridge storage permissions and available disk space.'
     };
+    const discovery = {
+        no_places: 'IoCare returned no places in Korea.',
+        empty: 'IoCare returned places with zero devices in Korea.',
+        unmapped: 'IoCare returned device records. Their format is unverified.',
+        incomplete: 'Discovery was incomplete. Check the region and the devices in IoCare.',
+        failed: 'Discovery failed. Check connectivity and the selected region.'
+    };
     let blocks, saved, timer, generation = 0;
     function render(result) {
         const {phase, paired, bound, verificationUri, userCode, qr, expiresAt} = result;
@@ -51,6 +64,12 @@
         client.disabled = active;
         const message = phase === 'error' ? errors[result.stage] : labels[phase];
         el('status').textContent = message || labels.error;
+        region.disabled = active;
+        if (phase === 'connected') {
+            if (!region.value) el('status').textContent = 'Signed in. Select your IoCare region to enable discovery.';
+            else if (saved.region !== region.value) el('status').textContent = 'Signed in. Save and restart Homebridge to check this region.';
+            else if (discovery[result.discovery]) el('status').textContent = 'Signed in. ' + discovery[result.discovery];
+        }
         el('approval').hidden = phase !== 'pending';
         el('uri').textContent = verificationUri || '';
         if (verificationUri) el('uri').href = verificationUri;
@@ -65,7 +84,10 @@
         el('start').textContent = paired ? 'Re-authenticate' : phase === 'idle' ? 'Sign in' : 'Retry sign-in';
         el('cancel').hidden = !active;
         el('out').hidden = active || !bound;
-        el('apply').hidden = phase !== 'connected' || !paired || (saved.authMode === 'device' && saved.clientId === client.value.trim());
+        const configured = saved.authMode === 'device' && saved.clientId === client.value.trim();
+        el('apply').textContent = configured ? 'Save IoCare region' : 'Apply Coway ID and save';
+        el('apply').disabled = region.value !== 'KOR';
+        el('apply').hidden = phase !== 'connected' || !paired || (configured && saved.region === region.value);
         if (active) timer = setTimeout(() => request('status'), 1500);
     }
     async function request(action) {
@@ -73,7 +95,7 @@
         const seq = ++generation;
         const clientId = client.value.trim();
         if (!clientId) return render({phase: 'idle'});
-        client.disabled = true;
+        client.disabled = region.disabled = true;
         for (const id of ['start', 'cancel', 'apply', 'out']) el(id).disabled = true;
         const result = await homebridge.request('/' + action, {clientId}).catch(() => ({phase: 'error'}));
         if (seq !== generation) return;
@@ -85,6 +107,8 @@
         saved = blocks[0] || {platform: 'Coway'};
         el('legacy').hidden = !(saved.username || saved.password);
         client.value = saved.clientId || '';
+        region.value = saved.region === 'KOR' ? 'KOR' : '';
+        region.onchange = () => request('status');
         client.oninput = () => {
             clearTimeout(timer);
             ++generation;
@@ -95,8 +119,9 @@
         el('cancel').onclick = () => request('cancel');
         el('out').onclick = () => request('signOut');
         el('apply').onclick = async () => {
+            if (region.value !== 'KOR') return;
             el('apply').disabled = true;
-            const next = {...saved, authMode: 'device', clientId: client.value.trim()};
+            const next = {...saved, authMode: 'device', clientId: client.value.trim(), region: region.value};
             delete next.username;
             delete next.password;
             try {

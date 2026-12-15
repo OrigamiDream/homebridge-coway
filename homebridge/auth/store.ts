@@ -3,7 +3,11 @@ import {chmod, lstat, mkdir, open, readFile, rename, unlink} from "node:fs/promi
 import {join} from "node:path";
 import {lock} from "proper-lockfile";
 
+const discoveryStatuses = ["no_places", "empty", "unmapped", "incomplete", "failed"] as const;
+export type DiscoveryStatus = typeof discoveryStatuses[number];
+
 export interface Session {
+    discovery?: DiscoveryStatus;
     clientId: string;
     deviceId: string;
     account: string;
@@ -72,6 +76,7 @@ export class SessionStore {
                 (session && (session.deviceId !== state.deviceId || !session.account ||
                     session.account !== state.binding?.account || session.clientId !== state.binding.clientId ||
                     !session.access || !session.refresh || !session.pairing || !session.revision ||
+                    (session.discovery !== undefined && !discoveryStatuses.includes(session.discovery)) ||
                     !Number.isFinite(session.expiresAt) || (session.refreshExpiresAt !== undefined &&
                         !Number.isFinite(session.refreshExpiresAt))))) {
                 throw new Error("Invalid Coway session");

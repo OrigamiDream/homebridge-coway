@@ -119,6 +119,8 @@ export class CowayId {
             const commit = async (next?: Session) => {
                 await this.store.update(state => {
                     if (!valid() || state.session?.revision !== old.revision) throw new Reconnect();
+                    // A concurrent discovery check may have finished during the exchange.
+                    if (next) next.discovery = state.session.discovery;
                     state.session = next;
                 });
                 if (!next) throw new Reconnect();

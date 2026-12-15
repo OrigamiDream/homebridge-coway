@@ -13,6 +13,7 @@ export interface Reply {
 export type Send = (url: string, options?: {
     form?: Record<string, string>;
     bearer?: string;
+    region?: "KOR";
     signal?: AbortSignal;
 }) => Promise<Reply>;
 
@@ -29,18 +30,25 @@ export function providerUrl(value: unknown): string {
 }
 
 // Never follow redirects, attach ambient credentials, or propagate HTTP errors with request data.
-export const send: Send = (target, {form, bearer, signal} = {}) => {
+export const send: Send = (target, {form, bearer, region, signal} = {}) => {
     const url = new URL(target);
-    if (bearer !== undefined) {
-        if (!bearer || form || url.origin !== IOCARE || !url.pathname.startsWith("/api/v1/") ||
-            url.username || url.password || url.hash) throw new Error("Invalid IoCare request");
+    if (bearer !== undefined || region !== undefined) {
+        const route = /^\/api\/v1\/com\/places(?:\/([1-9]\d*)\/devices)?$/.exec(url.pathname);
+        if (!bearer || form !== undefined || region !== "KOR" || url.origin !== IOCARE || !route ||
+            (route[1] && !Number.isSafeInteger(Number(route[1]))) || url.username || url.password || url.hash) {
+            throw new Error("Invalid IoCare request");
+        }
     } else {
         providerUrl(target);
     }
     const data = form && new URLSearchParams(form).toString();
     const headers: Record<string, string> = {Accept: "application/json"};
     if (data) headers["Content-Type"] = "application/x-www-form-urlencoded";
-    if (bearer) headers.Authorization = "Bearer " + bearer;
+    if (bearer && region === "KOR") {
+        headers.Authorization = "Bearer " + bearer;
+        headers.region = "KOR";
+        headers["Accept-Language"] = "ko-KR";
+    }
 
     return new Promise((resolve, reject) => {
         const fail = () => reject(new TransportError());

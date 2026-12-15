@@ -204,7 +204,8 @@ test('expiry and concurrent 401s share one refresh, persist rotation, retain omi
             return ok({access_token: 'access-' + refreshes.length, token_type: 'Bearer', expires_in: 3600,
                 ...(refreshes.length === 1 ? {refresh_token: 'rotated'} : {})});
         }
-        if (url === IOCARE + '/api/v1/com/places') {
+        if (url.startsWith(IOCARE + '/api/v1/com/places?')) {
+            assert.equal(opts.region, 'KOR');
             gets.push(opts.bearer);
             assert.equal((await store.read()).session.refresh, 'rotated');
             return {status: 401};
@@ -216,8 +217,9 @@ test('expiry and concurrent 401s share one refresh, persist rotation, retain omi
     const other = new CowayId(new SessionStore(root), auth.request);
     await Promise.all([auth, auth, other, other].map(id => id.authorized(clientId)));
     assert.deepEqual(refreshes, ['PRIVATE_REFRESH']);
-    const probe = new IoCareDiscovery(auth, clientId);
-    const results = await Promise.allSettled([probe.inspect([]), probe.inspect([])]);
+    const probe = new IoCareDiscovery(auth, clientId, 'KOR');
+    const {pairing} = await auth.current(clientId);
+    const results = await Promise.allSettled([probe.inspect(pairing), probe.inspect(pairing)]);
     assert.equal(results.every(r => r.status === 'rejected'), true);
     assert.deepEqual(refreshes, ['PRIVATE_REFRESH', 'rotated']);
     assert.deepEqual(gets, ['access-1', 'access-1', 'access-2', 'access-2']);
@@ -300,7 +302,20 @@ test('native HTTPS uses form encoding, validates TLS and never follows a redirec
     assert.equal(calls[0].options.minVersion, 'TLSv1.2');
     await assert.rejects(send(metadata.token_endpoint, {form}), TransportError);
     assert.equal(calls.length, 2);
-    await assert.rejects(send(IOCARE + '/api/v1/com/places', {bearer: 'synthetic'}), TransportError);
+    assert.equal(calls[0].options.headers.region, undefined);
+    assert.equal(calls[1].options.headers['Accept-Language'], undefined);
+    for (const [url, options] of [
+        [metadata.token_endpoint, {region: 'KOR', form}],
+        [IOCARE + '/api/v1/com/places', {bearer: 'synthetic', region: 'arbitrary'}],
+        [IOCARE + '/api/v1/com/places', {bearer: 'synthetic', region: 'KOR', form}],
+        [IOCARE + '/api/v1/com/places/1/devices/2/control-status', {bearer: 'synthetic', region: 'KOR'}],
+        [IOCARE + '/api/v1/com/places/9007199254740993/devices', {bearer: 'synthetic', region: 'KOR'}],
+        ['https://example.org/api/v1/com/places', {bearer: 'synthetic', region: 'KOR'}]
+    ]) await assert.rejects(async () => send(url, options), /Invalid IoCare/);
+    assert.equal(calls.length, 2);
+    await assert.rejects(send(IOCARE + '/api/v1/com/places', {bearer: 'synthetic', region: 'KOR'}), TransportError);
+    assert.equal(calls[2].options.headers.region, 'KOR');
+    assert.equal(calls[2].options.headers['Accept-Language'], 'ko-KR');
     assert.equal(calls[2].options.method, 'GET');
     assert.equal(calls[2].options.headers.Authorization, 'Bearer synthetic');
 });

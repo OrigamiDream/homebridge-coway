@@ -9,20 +9,26 @@ Features include water purifiers with locks and air purifiers with air quality, 
 
 **Coway ID currently supports pairing and a read-only discovery check.** Applying it leaves cached accessories in HomeKit with their existing UUIDs, but readings and commands are unavailable. Keep a working legacy configuration in place if you need those features. Existing username/password configurations still select legacy sign-in and log a retirement warning. Coway ID never falls back to password sign-in.
 
-In the Homebridge UI, open the Coway plugin settings and enter the public client ID supplied by Coway. Select **Sign in**, open the displayed address or scan the locally generated QR code, compare the code on Coway's page, and approve there. Keep settings open during pairing. Cancel or retry if needed. **Apply Coway ID and save** switches the platform to `authMode: "device"`, saves `clientId`, and removes the legacy sign-in fields. Restart Homebridge after switching modes.
+**Already paired?** In the Coway plugin settings, choose **Korea (KOR)** under **IoCare region**, select **Save IoCare region**, and restart Homebridge. Reopen settings to see the last discovery result. A valid pairing is reused. Leave the region unset for accounts outside Korea.
+
+For a new pairing, open the Coway plugin settings, enter the public client ID supplied by Coway and select the IoCare region. Select **Sign in**, open the displayed address or scan the locally generated QR code, compare the code on Coway's page, and approve there. Keep settings open during pairing. Cancel or retry if needed. **Apply Coway ID and save** switches the platform to `authMode: "device"`, saves `clientId` and `region`, and removes the legacy sign-in fields. Restart Homebridge after switching modes.
 
 The settings server and Homebridge must share the same Homebridge storage and service account. The plugin keeps one client/account binding, installation UUID and token set in `homebridge-coway/session.json` under that storage. The directory and file use owner-only permissions on POSIX. Protect the file and backups as credentials. Never share or copy it between installations. **Re-authenticate** renews the same account. **Sign out** clears local credentials, tries remote revocation and retains the installation UUID. Sign out before changing account or client. Closing settings during pairing may require requesting a new code.
 
 ### Device compatibility
 
-The original driver uses `iocareapi.iot.coway.com`, page zero of `user-devices`, `devices-conn`, per-device `control`, `home` and `filter-info`, plus `control-device` with a `funcList` and transaction codes. Coway ID uses the separate `iocare.iotsvc.coway.com` API. The preview reads `/api/v1/com/places` and each recognized place's devices. It only compares candidate string IDs from arrays or a `data` array. These shapes, pagination and the relationship between device IDs and legacy barcodes need live validation. An ID match cannot establish cache ownership. No new accessory, control-status, control-param, supplies, timer, profile or notice mapping is assumed. Neither mode removes devices based on a partial list.
+The original driver uses `iocareapi.iot.coway.com`, page zero of `user-devices`, `devices-conn`, per-device `control`, `home` and `filter-info`, plus `control-device` with a `funcList` and transaction codes. Coway ID uses the separate `iocare.iotsvc.coway.com` API.
+
+Discovery requires an explicit `"region": "KOR"` setting. Korea is the only supported profile. The plugin sends `region: KOR` and `Accept-Language: ko-KR` only on read-only IoCare requests. It lists places with `countryCode=KR`, `langCd=ko` and `timezoneId=Asia/Seoul`, starting at page 1 with 20 records per page. It checks at most five place pages and the first device page for each recognized place.
+
+The settings page and logs distinguish no places, places with zero devices, unverified device records, incomplete discovery and failure. Zero devices requires a successful empty list and a zero device count for every place. This describes only what the regional API returned. The plugin does not infer device identity from a nonempty response. Device readings and commands remain disabled. Neither mode removes cached accessories based on a partial list.
 
 Run `npm ci` and `npm test` for the offline suite.
 
 ### Live validation checklist
 
 1. Back up the configuration and accessory cache. Use a separate test bridge. Signing in affects a real Coway account.
-2. Check cancel and approval, then save and restart. Confirm the same installation and cached UUIDs survive. Compare discovery counts with IoCare. Confirm writes fail and no secrets appear in logs or configuration.
+2. Check cancel and approval, then save and restart. Confirm the same installation and cached UUIDs survive. Compare the discovery result with IoCare. Confirm writes fail and no secrets appear in logs or configuration.
 3. Check token refresh, rotation, reconnect and explicit sign-out. Verify the device and control schemas with sanitized samples before enabling any commands. Restore the backup to roll back.
 
 ## Legacy driver coverage

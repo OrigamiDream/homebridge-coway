@@ -8,9 +8,17 @@ import {DriverWaterPurifier} from "./accessories/water-purifiers/driver-water-pu
 import {Device} from "./interfaces/device";
 import {CowayId} from "./auth/coway-id";
 import {Reconnect} from "./auth/http";
-import {SessionStore, validClient} from "./auth/store";
+import {DiscoveryStatus, SessionStore, validClient} from "./auth/store";
 import {IoCareDiscovery} from "./iocare";
 import compareSemanticVersion from "semver-compare";
+
+const discoveryMessages: Record<DiscoveryStatus, string> = {
+    no_places: "IoCare returned no places for Korea.",
+    empty: "IoCare returned places with zero devices for Korea.",
+    unmapped: "IoCare returned device records. Their format is unverified.",
+    incomplete: "IoCare discovery was incomplete or inconsistent. Check the selected region.",
+    failed: "IoCare discovery failed or returned an unsupported response."
+};
 
 type AccessoryTypes =
     typeof DriverWaterPurifier |
@@ -27,7 +35,6 @@ export class CowayPlatform implements DynamicPlatformPlugin {
     };
 
     private accessToken?: AccessToken;
-    private readonly cachedIds: string[] = [];
     private timer?: NodeJS.Timeout;
     private stopped = false;
 
@@ -48,7 +55,11 @@ export class CowayPlatform implements DynamicPlatformPlugin {
                 this.log.warn("Configure Coway ID in the plugin settings. Cached devices remain unavailable.");
                 return;
             }
-            api.on(APIEvent.DID_FINISH_LAUNCHING, () => this.observePairing(config.clientId));
+            if (config.region !== "KOR") {
+                this.log.warn("Select a supported IoCare region in Coway settings and restart Homebridge. Discovery is disabled.");
+                return;
+            }
+            api.on(APIEvent.DID_FINISH_LAUNCHING, () => this.observePairing(config.clientId, config.region));
             return;
         }
         this.log.warn("Using existing legacy password sign-in. Coway is retiring this method.");
@@ -74,28 +85,42 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         });
     }
 
-    private async observePairing(clientId: string) {
+    private async observePairing(clientId: string, region: "KOR") {
         const auth = new CowayId(new SessionStore(this.api.user.storagePath()));
-        const discovery = new IoCareDiscovery(auth, clientId);
+        const discovery = new IoCareDiscovery(auth, clientId, region);
         let lastPairing: string | undefined;
-        let lastWarning: string | undefined;
+        let lastMessage: string | undefined;
         const check = async () => {
             try {
                 const session = await auth.authorized(clientId);
                 if (lastPairing !== session.pairing) {
-                    const result = await discovery.inspect(this.cachedIds);
-                    this.log.info("IoCare discovery found %d candidate IDs, %d overlapping %d cached devices.",
-                        result.candidates, result.overlap, this.cachedIds.length);
-                    this.log.warn("IoCare device mappings are unverified. Cached readings and controls are disabled.");
-                    lastPairing = session.pairing;
+                    let result: DiscoveryStatus;
+                    try {
+                        result = await discovery.inspect(session.pairing);
+                    } catch (error) {
+                        if (error instanceof Reconnect) throw error;
+                        result = "failed";
+                    }
+                    if (session.discovery !== result) {
+                        await auth.store.update(state => {
+                            if (state.session?.pairing !== session.pairing) throw new Reconnect();
+                            state.session.discovery = result;
+                        });
+                    }
+                    const message = discoveryMessages[result] + " Cached readings and controls remain disabled.";
+                    if (message !== lastMessage) {
+                        if (result === "failed" || result === "incomplete") this.log.warn(message);
+                        else this.log.info(message);
+                    }
+                    lastMessage = message;
+                    if (result !== "failed" && result !== "incomplete") lastPairing = session.pairing;
                 }
-                lastWarning = undefined;
             } catch (error) {
                 const message = error instanceof Reconnect
                     ? "Pair or reconnect Coway ID in plugin settings. Cached devices remain unavailable."
                     : "Coway ID or IoCare response unavailable or unsupported. Cached devices remain unavailable.";
-                if (message !== lastWarning) this.log.warn(message);
-                lastWarning = message;
+                if (message !== lastMessage) this.log.warn(message);
+                lastMessage = message;
             }
             if (!this.stopped) this.timer = setTimeout(check, 60000);
         };
@@ -134,7 +159,6 @@ export class CowayPlatform implements DynamicPlatformPlugin {
     configureAccessory(platformAccessory: PlatformAccessory) {
         this.setUnavailable(platformAccessory, true);
         const context = platformAccessory.context as AccessoryInterface;
-        if (context.deviceInfo?.barcode) this.cachedIds.push(context.deviceInfo.barcode);
         if (!this.config) return;
 
         const accessoryType = this.accessoryRegistry[<DeviceType> context.deviceType];

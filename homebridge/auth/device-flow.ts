@@ -3,7 +3,7 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {toDataURL} from "qrcode";
 import {CowayId, refreshExpired, required, seconds} from "./coway-id";
 import {DEVICE_GRANT, providerUrl, Reply, success, TransportError} from "./http";
-import {validClient} from "./store";
+import {DiscoveryStatus, validClient} from "./store";
 
 type Phase = "idle" | "starting" | "pending" | "connected" | "cancelled" | "expired" | "denied" |
     "invalid_client" | "invalid_grant" | "reconnect" | "wrong_account" | "other_client" | "error";
@@ -13,6 +13,7 @@ type ErrorStage = "discovery" | "authorization" | "polling" | "verification" | "
 interface Progress {
     phase: Phase;
     stage?: ErrorStage;
+    discovery?: DiscoveryStatus;
     verificationUri?: string;
     userCode?: string;
     qr?: string;
@@ -66,7 +67,7 @@ export class DeviceFlow {
         }
         const phase: Phase = paired ? "connected" : bound ? "reconnect" :
             state?.binding ? "other_client" : "idle";
-        return {phase, paired, bound};
+        return {phase, paired, bound, ...(paired && session?.discovery ? {discovery: session.discovery} : {})};
     }
 
     async start(clientId: string) {

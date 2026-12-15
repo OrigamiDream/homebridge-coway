@@ -46,24 +46,37 @@ function launch(t, root, config, response) {
     return {api, cached, changes, calls, log, finish, legacy, platform};
 }
 
-for (const [name, ids, overlap] of [
-    ['partial inventory', ['AA'], 1], ['all IDs matching', ['AA', 'BB'], 2],
-    ['different inventory', ['C'], 0], ['empty', [], 0], ['unknown shape', null, null]
+const placesUrl = IOCARE + '/api/v1/com/places?countryCode=KR&langCd=ko&timezoneId=Asia%2FSeoul&pageIndex=1&pageSize=20';
+const devicesUrl = id => IOCARE + '/api/v1/com/places/' + id + '/devices?pageIndex=1&pageSize=20';
+const regional = {platform: 'Coway', authMode: 'device', clientId, region: 'KOR'};
+const place = (placeId, deviceCnt = 0) => ({
+    placeId, deviceCnt, region: 'KOR', countryCode: 'KR', timezoneId: 'Asia/Seoul'
+});
+function page(content, overrides = {}) {
+    return ok({code: 'S1000', data: {content, page: {
+        total_record: content.length, total_page: content.length ? 1 : 0,
+        page: content.length ? 1 : 0, limit: content.length ? 20 : 0, ...overrides
+    }}});
+}
+
+for (const [name, ids, expected] of [
+    ['partial inventory', ['AA'], 'unmapped'], ['all IDs matching', ['AA', 'BB'], 'unmapped'],
+    ['different inventory', ['C'], 'unmapped'], ['empty with zero page and limit', [], 'empty'],
+    ['unknown shape', null, 'failed']
 ]) {
     test('Homebridge launch preserves both cached UUIDs and blocks writes for ' + name, async t => {
-        const {root, pair} = fixture(t);
+        const {root, pair, status} = fixture(t);
         await pair();
-        const config = {platform: 'Coway', authMode: 'device', clientId, username: 'unused', password: 'unused'};
+        const config = {...regional, username: 'unused', password: 'unused'};
         const {cached, calls, changes, finish, log, legacy} = launch(t, root, config, url => {
-            if (url.endsWith('/places')) return ok({data: [{placeId: 'test place'}]});
-            return ok(ids ? ids.map(deviceId => ({deviceId})) : {deviceInfos: []});
+            if (url === placesUrl) return page([place(101, ids?.length ?? 0)]);
+            // Unverified nonempty rows must remain opaque, even if IDs appear to match.
+            return ids ? page(ids.map(deviceId => ({deviceId}))) : ok({deviceInfos: []});
         });
         await finish();
         assert.equal(legacy.mock.callCount(), 0);
-        assert.deepEqual(calls.map(c => c.url), [
-            IOCARE + '/api/v1/com/places', IOCARE + '/api/v1/com/places/test%20place/devices'
-        ]);
-        assert.ok(calls.every(c => c.options.bearer === 'PRIVATE_ACCESS' && !c.options.form));
+        assert.deepEqual(calls.map(c => c.url), [placesUrl, devicesUrl(101)]);
+        assert.ok(calls.every(c => c.options.bearer === 'PRIVATE_ACCESS' && c.options.region === 'KOR' && !c.options.form));
         assert.deepEqual(changes, []);
         for (const {item, active, before} of cached) {
             assert.equal(JSON.stringify([item.UUID, item.context]), before);
@@ -71,16 +84,75 @@ for (const [name, ids, overlap] of [
             await assert.rejects(active.handleGetRequest(), err => err === -70402);
         }
         assert.equal(calls.length, 2);
-        assert.doesNotMatch(log.join(' '), /PRIVATE_|unused|synthetic-ui-client/);
-        if (ids) assert.match(log.join(' '), new RegExp(overlap + ' overlapping 2 cached'));
-        else assert.match(log.join(' '), /unsupported/);
+        assert.deepEqual(await status(), {phase: 'connected', paired: true, bound: true, discovery: expected});
+        assert.doesNotMatch(log.join(' '), /PRIVATE_|unused|synthetic-ui-client|101/);
+        assert.match(log.join(' '), expected === 'empty' ? /zero devices/ :
+            expected === 'unmapped' ? /unverified/ : /failed/);
+    });
+}
+
+for (const region of [undefined, 'unverified']) {
+    test('discovery requires explicit supported region selection: ' + region, async t => {
+        const {root, pair} = fixture(t);
+        await pair();
+        const {calls, changes, finish, log, legacy} = launch(t, root, {...regional, region});
+        await finish();
+        assert.equal(legacy.mock.callCount(), 0);
+        assert.deepEqual(calls, []);
+        assert.deepEqual(changes, []);
+        assert.match(log.join(' '), /Select a supported IoCare region/);
+    });
+}
+
+test('place pagination advances once per page and checks every place before reporting empty', async t => {
+    const {root, pair, status} = fixture(t);
+    await pair();
+    const second = placesUrl.replace('pageIndex=1', 'pageIndex=2');
+    const pages = new Map([
+        [placesUrl, page([place(11)], {total_record: 2, total_page: 2, limit: 1, next_page: 2})],
+        [second, page([place(22)], {total_record: 2, total_page: 2, limit: 1, page: 2, prev_page: 1})],
+        [devicesUrl(11), page([], {page: 1, limit: 20})], [devicesUrl(22), page([])]
+    ]);
+    const {calls, finish, changes} = launch(t, root, regional, url => pages.get(url));
+    await finish();
+    assert.deepEqual(calls.map(c => c.url), [...pages.keys()]);
+    assert.deepEqual(changes, []);
+    assert.equal((await status()).discovery, 'empty');
+});
+
+const repeated = page([place(1)], {total_record: 2, total_page: 2, limit: 1});
+for (const [name, replies, outcome] of [
+    ['no places', [page([])], 'no_places'],
+    ['HTTP failure', [{status: 400, body: {code: 'F1016', message: 'PRIVATE_ERROR'}}], 'failed'],
+    ['business failure', [ok({...page([]).body, code: 'F1003', traceId: 'PRIVATE_TRACE'})], 'failed'],
+    ['devices business failure', [page([place(1)]), ok({code: 'F1003', data: page([]).body.data})], 'failed'],
+    ['missing page', [ok({code: 'S1000', data: {content: []}})], 'failed'],
+    ['inconsistent empty page', [page([place(1)]), page([], {total_record: 1})], 'failed'],
+    ['reported device count conflict', [page([place(1, 1)]), page([])], 'incomplete'],
+    ['repeated page index', [repeated, repeated], 'failed'],
+    ['duplicate place', [page([place(1), place(1)])], 'incomplete'],
+    ['too many pages', [page([place(1)], {total_record: 6, total_page: 6, limit: 1})], 'incomplete'],
+    ['unsafe integer', [page([place(Number.MAX_SAFE_INTEGER + 1)])], 'incomplete'],
+    ['unexpected string ID', [page([place('../devices')])], 'incomplete'],
+    ['wrong place region', [page([{...place(1), region: 'other'}])], 'incomplete']
+]) {
+    test('IoCare discovery distinguishes ' + name + ' from an empty device list', async t => {
+        const {root, pair, status} = fixture(t);
+        await pair();
+        let index = 0;
+        const {calls, finish, changes, log} = launch(t, root, regional, () => replies[index++]);
+        await finish();
+        assert.equal((await status()).discovery, outcome);
+        assert.equal(calls.length, replies.length);
+        assert.deepEqual(changes, []);
+        assert.doesNotMatch(log.join(' '), /zero devices|PRIVATE_/);
     });
 }
 
 test('unpaired startup is idle, never silently falls back, and shutdown clears timers', async t => {
     const {root} = fixture(t);
     const {api, finish, calls, changes, legacy, log} = launch(t, root,
-        {authMode: 'device', clientId, username: 'unused', password: 'unused'});
+        {...regional, username: 'unused', password: 'unused'});
     await finish();
     api.signalShutdown();
     assert.equal(legacy.mock.callCount(), 0);

@@ -15,6 +15,11 @@
       "clientId": {
         "type": "string",
         "description": "Public client ID assigned by Coway"
+      },
+      "region": {
+        "type": "string",
+        "enum": ["KOR"],
+        "description": "IoCare discovery region (KOR for Korea). Choose explicitly to enable discovery."
       }
     }
   }
