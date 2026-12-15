@@ -38,7 +38,6 @@ export class DriverWaterPurifier extends Accessory<DriverWaterPurifierInterface>
 
         if(!this.isConnected) {
             this.log.debug('Cannot refresh the accessory: %s', this.getPlatformAccessory().displayName);
-            this.log.debug('The accessory response:', responses);
             return;
         }
 
@@ -67,6 +66,7 @@ export class DriverWaterPurifier extends Accessory<DriverWaterPurifierInterface>
         await super.configure();
 
         const responses = await this.refreshDevice();
+        await super.refresh(responses);
         if(this.isConnected) {
             const controlInfo = responses[EndpointPath.DEVICES_CONTROL];
 

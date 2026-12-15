@@ -99,6 +99,7 @@ export class CowayService {
 
         // Bypassing password change page
         if(response.request.path.indexOf("redirect_bridge.html") === -1) {
+            if ("cmd" in request) throw new Error("Legacy sign-in failed");
             return this.authenticate({
                 cmd: "change_next_time",
                 checkPasswordNeededYn: "Y",
@@ -180,10 +181,10 @@ export class CowayService {
         if(httpMethod === 'GET') {
             url += '?' + new URLSearchParams(body as any);
             if(debug) {
-                this.log.debug('[GET REQ] %s (%s)', url, transactionCode);
+                this.log.debug('[GET REQ] %s', transactionCode);
             }
         } else if(debug) {
-            this.log.debug('[POST REQ] %s (%s) :: %s', url, transactionCode, JSON.stringify(body));
+            this.log.debug('[POST REQ] %s', transactionCode);
         }
         const headers: any = {
             'User-Agent': Constants.USER_AGENT,
@@ -201,21 +202,21 @@ export class CowayService {
             response = this.wrapPost(url, body, { headers: headers }, !debug);
         }
         return await response.then((res) => res.data).catch((error) => {
-            this.log.debug(error.response.data);
+            this.log.debug('Legacy request failed');
             return error.response.data;
         });
     }
 
     private async wrapGet(url: string, config?: AxiosRequestConfig, debug: boolean = true): Promise<AxiosResponse> {
         if(debug) {
-            this.log.debug("[GET REQ]", url);
+            this.log.debug("[GET REQ]");
         }
         return await axios.get(url, config);
     }
 
     private async wrapPost(url: string, data?: any, config?: AxiosRequestConfig, debug: boolean = true): Promise<AxiosResponse> {
         if(debug) {
-            this.log.debug("[POST REQ]", url);
+            this.log.debug("[POST REQ]");
         }
         return await axios.post(url, data, config);
     }
