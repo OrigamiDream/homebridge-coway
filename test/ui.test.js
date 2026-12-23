@@ -4,6 +4,7 @@ const { fork } = require('node:child_process');
 const { once } = require('node:events');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
+const { COWAY_PUBLIC_CLIENT_ID } = require('../dist/auth/public-client');
 const { clientId, fixture, until } = require('./fixtures');
 
 test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, re-authenticate and sign out',
@@ -45,23 +46,14 @@ test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, r
         homebridge, document: {getElementById: id => elements[id]},
         setTimeout: fn => {tick = fn;}, clearTimeout: () => {tick = undefined;}
     });
-    assert.equal(messages.length, 0);
-    elements.client.value = clientId;
-    elements.client.oninput();
-    await tick();
     assert.equal(messages[0].path, '/status');
+    assert.equal(Object.keys(messages[0].body).length, 0);
     assert.equal(await store.read(), undefined);
+    assert.equal(elements.client, undefined);
+    assert.equal(elements.region, undefined);
+    assert.equal(elements.start.textContent, 'Sign In');
+    assert.equal(elements.legacy.hidden, false);
     const next = async () => { if (tick) await tick(); };
-    elements.client.value = 'synthetic-rejected';
-    elements.client.oninput();
-    await elements.start.onclick();
-    await until(async () => {await next(); return !elements.start.hidden;});
-    assert.match(elements.status.textContent, /obtain a pairing code/);
-    assert.doesNotMatch(elements.status.textContent, /PRIVATE_|synthetic-rejected/);
-    assert.equal(elements.approval.hidden, true);
-
-    elements.client.value = clientId;
-    elements.client.oninput();
     await elements.start.onclick();
     await until(async () => {await next(); return !elements.approval.hidden;});
     assert.equal(elements.code.textContent, 'TEST-CODE');
@@ -76,17 +68,13 @@ test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, r
     await elements.start.onclick();
     await until(async () => {await next(); return !elements.apply.hidden;});
     assert.equal(saved, undefined);
-    assert.equal(elements.region.value, '');
-    assert.equal(elements.apply.disabled, true);
-    elements.region.value = 'KOR';
-    await elements.region.onchange();
-    assert.equal(elements.apply.disabled, false);
     await elements.apply.onclick();
     assert.deepEqual(JSON.parse(JSON.stringify(saved)), [
-        {platform: 'Coway', authMode: 'device', clientId, _bridge: original._bridge, region: 'KOR'}
+        {platform: 'Coway', authMode: 'device', _bridge: original._bridge, region: 'KOR'}
     ]);
     const paired = await store.read();
-    assert.equal(elements.start.textContent, 'Re-authenticate');
+    assert.equal(paired.session.clientId, COWAY_PUBLIC_CLIENT_ID);
+    assert.equal(elements.start.textContent, 'Sign In Again');
     await elements.start.onclick();
     await until(async () => {await next(); return !elements.out.hidden;});
     const newPair = await store.read();
@@ -94,11 +82,29 @@ test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, r
     assert.notEqual(paired.session.pairing, newPair.session.pairing);
     await elements.out.onclick();
     assert.deepEqual(await store.read(), {deviceId: paired.deviceId});
+    // A preview may have paired a test client without ever saving it in config.
+    const old = {...paired.session, account: 'test-account', clientId, refreshExpiresAt: 1};
+    await store.update(state => {
+        state.binding = {clientId, account: old.account};
+        state.session = old;
+    });
+    const before = await store.read();
+    await runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
+        homebridge, document: {getElementById: id => elements[id]},
+        setTimeout: fn => {tick = fn;}, clearTimeout: () => {tick = undefined;}
+    });
+    assert.equal(elements.start.disabled, true);
+    assert.equal(elements.out.textContent, 'Disconnect Test Pairing');
+    assert.deepEqual(await store.read(), before);
+    await elements.out.onclick();
+    assert.deepEqual(await store.read(), {deviceId: paired.deviceId});
+    assert.equal(elements.start.disabled, false);
+    assert.equal(elements.start.textContent, 'Sign In');
     assert.doesNotMatch(JSON.stringify(messages), /PRIVATE_|password|username|device_code|access_token|refresh_token|id_token/);
     assert.doesNotMatch(output.join(''), /PRIVATE_|TEST-CODE|synthetic-ui-client/);
 });
 
-test('already paired settings save only the Korea profile and display safe discovery status', async () => {
+test('existing test pairing preserves its client and saves the Korea profile', async () => {
     const original = {platform: 'Coway', authMode: 'device', clientId, _bridge: {port: 24680}, name: 'Fixture'};
     let saved, updates, discovery;
     const requests = [];
@@ -106,8 +112,8 @@ test('already paired settings save only the Korea profile and display safe disco
         getPluginConfig: async () => [original],
         updatePluginConfig: async blocks => {updates = blocks;},
         savePluginConfig: async () => {saved = updates;},
-        async request(path) {
-            requests.push(path);
+        async request(path, body) {
+            requests.push([path, body.clientId]);
             return {phase: 'connected', paired: true, bound: true, discovery};
         }
     };
@@ -117,19 +123,28 @@ test('already paired settings save only the Korea profile and display safe disco
     await runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
         homebridge, document: {getElementById: id => elements[id]}, clearTimeout, setTimeout
     });
-    assert.equal(elements.region.value, '');
-    assert.match(elements.status.textContent, /Select your IoCare region/);
-    elements.region.value = 'KOR';
-    await elements.region.onchange();
+    assert.match(elements.status.textContent, /test client/);
     assert.equal(elements.apply.hidden, false);
-    assert.equal(elements.apply.textContent, 'Save IoCare region');
     await elements.apply.onclick();
     assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{...original, region: 'KOR'}]);
-    discovery = 'empty';
-    await elements.region.onchange();
-    assert.match(elements.status.textContent, /zero devices/);
-    discovery = 'failed';
-    await elements.region.onchange();
-    assert.match(elements.status.textContent, /Discovery failed/);
-    assert.ok(requests.every(path => path === '/status'));
+    assert.ok(requests.every(([path, id]) => path === '/status' && id === clientId));
+});
+
+test('an unbound saved test ID falls back to the bundled release client', async () => {
+    const requests = [];
+    const html = readFileSync(require.resolve('../homebridge-ui/public/index.html'), 'utf8');
+    const elements = Object.fromEntries(Array.from(html.matchAll(/id="(\w+)"/g), ([, id]) =>
+        [id, {removeAttribute(key) {delete this[key];}}]));
+    const homebridge = {
+        getPluginConfig: async () => [{platform: 'Coway', authMode: 'device', clientId, region: 'KOR'}],
+        async request(path, body) {
+            requests.push([path, body.clientId]);
+            return {phase: 'idle'};
+        }
+    };
+    await runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
+        homebridge, document: {getElementById: id => elements[id]}, clearTimeout, setTimeout
+    });
+    await elements.start.onclick();
+    assert.deepEqual(requests, [['/status', clientId], ['/status', undefined], ['/start', undefined]]);
 });

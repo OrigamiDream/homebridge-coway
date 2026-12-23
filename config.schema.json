@@ -14,12 +14,12 @@
       },
       "clientId": {
         "type": "string",
-        "description": "Public client ID assigned by Coway"
+        "description": "Optional override for an existing test pairing"
       },
       "region": {
         "type": "string",
         "enum": ["KOR"],
-        "description": "IoCare discovery region (KOR for Korea). Choose explicitly to enable discovery."
+        "description": "IoCare+ discovery region. The settings screen pairs Korean accounts."
       }
     }
   }

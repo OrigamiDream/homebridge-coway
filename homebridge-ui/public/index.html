@@ -1,75 +1,77 @@
-<h4>Coway ID</h4>
-<p class="alert alert-warning">Signing in affects a real Coway account.
-  This preview checks device discovery only. Applying it disables HomeKit readings
-  and controls and removes the old sign-in fields from this configuration.</p>
-<p id="legacy" hidden>Legacy sign-in is being retired. Your configuration stays in place until you apply Coway ID.</p>
-<label for="client">Public client ID supplied by Coway</label>
-<input class="form-control mb-3" id="client" type="text" maxlength="256" spellcheck="false" autocomplete="off">
-<label for="region">IoCare region</label>
-<select class="form-control mb-3" id="region">
-  <option value="">Select a region for discovery</option>
-  <option value="KOR">Korea (KOR)</option>
-</select>
-<p role="status" aria-live="polite" id="status"></p>
-<section hidden id="approval" class="text-center mb-3">
-  <p>Open this address or scan the QR code. Compare the code on Coway’s page before approving.</p>
-  <a id="uri" target="_blank" rel="noopener noreferrer" style="overflow-wrap:anywhere"></a>
-  <strong id="code" class="d-block h3 my-2"></strong>
-  <img id="qr" hidden alt="Open the Coway approval page" width="224" height="224">
-  <p id="expiry"></p>
+<style>
+  .coway-settings { max-width: 30rem; margin: 0 auto; padding: 1.25rem .75rem; text-align: center; }
+  .coway-settings #uri { overflow-wrap: anywhere; }
+  .coway-settings #qr { max-width: 100%; height: auto; }
+</style>
+<section class="coway-settings" aria-labelledby="coway-title">
+  <h4 id="coway-title">Coway ID</h4>
+  <p>Sign in once to approve Homebridge on Coway&#39;s website.</p>
+  <p class="small">For supported devices registered in IoCare+ (Korea). Devices registered only in IoCare won&#39;t appear here. Check compatibility before changing an existing registration.</p>
+  <p class="small">This preview can discover devices but cannot show readings or control them in HomeKit.</p>
+  <p id="legacy" class="small" hidden>Legacy password sign-ins end December 24, 2026 at 00:00 KST. Existing sessions stop refreshing December 31, 2026 at 00:00 KST.</p>
+  <p id="status" role="status" aria-live="polite"></p>
+  <section hidden id="approval" class="mb-3">
+    <p>Open the link or scan the QR code. Match the code on Coway&#39;s page before approving. Keep this window open.</p>
+    <a id="uri" target="_blank" rel="noopener noreferrer"></a>
+    <strong id="code" class="d-block h3 my-2"></strong>
+    <img id="qr" hidden alt="QR code for the Coway approval page" width="224" height="224">
+    <p id="expiry" class="small"></p>
+  </section>
+  <button type="button" class="btn btn-primary" id="start" disabled>Sign In</button>
+  <button type="button" class="btn btn-secondary" id="cancel" hidden>Cancel</button>
+  <button type="button" class="btn btn-primary" id="apply" hidden>Apply and Save</button>
+  <button type="button" class="btn btn-outline-danger" id="out" hidden>Sign Out</button>
 </section>
-<button class="btn btn-primary" id="start" disabled>Sign in</button>
-<button class="btn btn-secondary" id="cancel" hidden>Cancel</button>
-<button class="btn btn-primary" id="apply" hidden>Apply Coway ID and save</button>
-<button class="btn btn-outline-danger" id="out" hidden>Sign out</button>
-<p class="mt-2 small">Keep this window open during pairing.</p>
 <script>
 (async () => {
     const el = id => document.getElementById(id);
-    const client = el('client');
-    const region = el('region');
     const labels = {
-        idle: 'Ready to pair.',
+        idle: '',
         starting: 'Requesting a code…',
         pending: 'Waiting for approval…',
-        connected: 'Signed in. Device access is limited to discovery.',
+        connected: 'Signed in.',
         cancelled: 'Pairing cancelled.',
         denied: 'Approval declined.',
-        expired: 'The code expired. Request a new code.',
-        invalid_client: 'Check the public client ID and try again.',
-        invalid_grant: 'The grant is no longer valid. Sign in again.',
+        expired: 'The code expired. Sign in for a new code.',
+        invalid_client: 'Coway did not accept this sign-in configuration.',
+        invalid_grant: 'The sign-in expired. Try again.',
         reconnect: 'The session ended. Sign in again.',
-        wrong_account: 'Different Coway account. The previous account is still selected. Sign out first to switch.',
-        other_client: 'A different client is paired. Enter its ID and sign out before switching.',
-        error: 'Could not complete the request. Check connectivity, the client ID and Homebridge storage.'
+        wrong_account: 'A different account was approved. Sign out before switching accounts.',
+        other_client: 'An older test pairing is still stored. Disconnect it to use the release client.',
+        error: 'Could not complete the request. Check your connection and Homebridge storage.'
     };
     const errors = {
-        discovery: 'Could not load or validate Coway ID sign-in settings. Check the bridge connection and plugin version.',
-        authorization: 'Could not obtain a pairing code. Check the public client ID and try again.',
-        polling: 'Could not check approval with Coway ID. Request a new code and try again.',
-        verification: 'Could not verify the Coway ID response. Check the bridge clock and connection, then try again.',
-        storage: 'Could not access the Coway session. Check Homebridge storage permissions and available disk space.'
+        discovery: 'Could not load Coway sign-in settings. Check the connection and plugin version.',
+        authorization: 'Could not obtain a pairing code. Try again.',
+        polling: 'Could not check approval. Request a new code and try again.',
+        verification: 'Could not verify the response. Check the bridge clock and connection.',
+        storage: 'Could not access the session. Check Homebridge storage permissions and disk space.'
     };
     const discovery = {
-        no_places: 'IoCare returned no places in Korea.',
-        empty: 'IoCare returned places with zero devices in Korea.',
-        unmapped: 'IoCare returned device records. Their format is unverified.',
-        incomplete: 'Discovery was incomplete. Check the region and the devices in IoCare.',
-        failed: 'Discovery failed. Check connectivity and the selected region.'
+        no_places: 'IoCare+ returned no places in Korea.',
+        empty: 'IoCare+ returned no devices in Korea.',
+        unmapped: 'IoCare+ returned devices. Their format is unverified.',
+        incomplete: 'Device discovery was incomplete.',
+        failed: 'Device discovery failed.'
     };
-    let blocks, saved, timer, generation = 0;
+    const buttons = ['start', 'cancel', 'apply', 'out'];
+    let blocks, saved, clientId, timer, generation = 0;
     function render(result) {
         const {phase, paired, bound, verificationUri, userCode, qr, expiresAt} = result;
         const active = phase === 'starting' || phase === 'pending';
-        client.disabled = active;
-        const message = phase === 'error' ? errors[result.stage] : labels[phase];
-        el('status').textContent = message || labels.error;
-        region.disabled = active;
+        const configured = saved.authMode === 'device' && saved.clientId === clientId && saved.region === 'KOR';
+        let message = phase === 'error' ? errors[result.stage] || labels.error : labels[phase] ?? labels.error;
         if (phase === 'connected') {
-            if (!region.value) el('status').textContent = 'Signed in. Select your IoCare region to enable discovery.';
-            else if (saved.region !== region.value) el('status').textContent = 'Signed in. Save and restart Homebridge to check this region.';
-            else if (discovery[result.discovery]) el('status').textContent = 'Signed in. ' + discovery[result.discovery];
+            if (!configured) {
+                message = saved.username || saved.password
+                    ? 'Signed in. Saving replaces the legacy sign-in in this configuration.'
+                    : 'Signed in. Save and restart Homebridge to check for devices.';
+            } else if (discovery[result.discovery]) {
+                message += ' ' + discovery[result.discovery];
+            }
+            if (clientId) message += ' Sign out to switch from the test client to the release client.';
         }
+        el('status').textContent = message;
         el('approval').hidden = phase !== 'pending';
         el('uri').textContent = verificationUri || '';
         if (verificationUri) el('uri').href = verificationUri;
@@ -79,60 +81,56 @@
         if (qr) el('qr').src = qr;
         else el('qr').removeAttribute('src');
         el('expiry').textContent = expiresAt ? 'Expires at ' + new Date(expiresAt).toLocaleTimeString() : '';
-        el('start').hidden = active;
-        el('start').disabled = !client.value.trim() || phase === 'other_client';
-        el('start').textContent = paired ? 'Re-authenticate' : phase === 'idle' ? 'Sign in' : 'Retry sign-in';
+        el('start').hidden = active || (phase === 'connected' && !configured);
+        el('start').disabled = phase === 'other_client';
+        el('start').textContent = paired ? 'Sign In Again' : 'Sign In';
         el('cancel').hidden = !active;
-        el('out').hidden = active || !bound;
-        const configured = saved.authMode === 'device' && saved.clientId === client.value.trim();
-        el('apply').textContent = configured ? 'Save IoCare region' : 'Apply Coway ID and save';
-        el('apply').disabled = region.value !== 'KOR';
-        el('apply').hidden = phase !== 'connected' || !paired || (configured && saved.region === region.value);
+        el('out').hidden = active || (!bound && phase !== 'other_client');
+        el('out').textContent = phase === 'other_client' ? 'Disconnect Test Pairing' : 'Sign Out';
+        el('out').onclick = () => request(phase === 'other_client' ? 'signOutPrevious' : 'signOut');
+        el('apply').hidden = phase !== 'connected' || !paired || configured;
         if (active) timer = setTimeout(() => request('status'), 1500);
     }
     async function request(action) {
         clearTimeout(timer);
         const seq = ++generation;
-        const clientId = client.value.trim();
-        if (!clientId) return render({phase: 'idle'});
-        client.disabled = region.disabled = true;
-        for (const id of ['start', 'cancel', 'apply', 'out']) el(id).disabled = true;
-        const result = await homebridge.request('/' + action, {clientId}).catch(() => ({phase: 'error'}));
+        for (const id of buttons) el(id).disabled = true;
+        const send = (path) => homebridge.request('/' + path, clientId === undefined ? {} : {clientId})
+            .catch(() => ({phase: 'error'}));
+        let result = await send(action);
         if (seq !== generation) return;
-        for (const id of ['start', 'cancel', 'apply', 'out']) el(id).disabled = false;
+        if (clientId !== undefined && ['status', 'signOut'].includes(action) &&
+            ['idle', 'other_client'].includes(result.phase)) {
+            clientId = undefined;
+            result = await send('status');
+            if (seq !== generation) return;
+        }
+        for (const id of buttons) el(id).disabled = false;
         render(result);
     }
     try {
         blocks = await homebridge.getPluginConfig();
         saved = blocks[0] || {platform: 'Coway'};
         el('legacy').hidden = !(saved.username || saved.password);
-        client.value = saved.clientId || '';
-        region.value = saved.region === 'KOR' ? 'KOR' : '';
-        region.onchange = () => request('status');
-        client.oninput = () => {
-            clearTimeout(timer);
-            ++generation;
-            render({phase: 'idle'});
-            timer = setTimeout(() => request('status'), 400);
-        };
+        clientId = typeof saved.clientId === 'string' && saved.clientId.trim() ? saved.clientId : undefined;
         el('start').onclick = () => request('start');
         el('cancel').onclick = () => request('cancel');
-        el('out').onclick = () => request('signOut');
         el('apply').onclick = async () => {
-            if (region.value !== 'KOR') return;
-            el('apply').disabled = true;
-            const next = {...saved, authMode: 'device', clientId: client.value.trim(), region: region.value};
+            for (const id of buttons) el(id).disabled = true;
+            const next = {...saved, authMode: 'device', region: 'KOR'};
             delete next.username;
             delete next.password;
+            if (clientId === undefined) delete next.clientId;
             try {
                 await homebridge.updatePluginConfig([next, ...blocks.slice(1)]);
                 await homebridge.savePluginConfig();
                 saved = next;
-                el('legacy').hidden = el('apply').hidden = true;
+                el('legacy').hidden = true;
+                await request('status');
                 el('status').textContent = 'Saved. Restart Homebridge to use Coway ID.';
             } catch {
-                el('apply').disabled = false;
-                el('status').textContent = 'Could not save. Check the platform configuration before restarting.';
+                for (const id of buttons) el(id).disabled = false;
+                el('status').textContent = 'Could not save. Check the configuration before restarting.';
             }
         };
         await request('status');

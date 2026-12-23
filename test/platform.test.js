@@ -220,3 +220,18 @@ test('missing optional sensors do not invalidate control status or yield negativ
     accessory.context.controlInfo.on = true;
     assert.equal(air.getCurrentAirQuality(accessory.context), api.hap.Characteristic.AirQuality.UNKNOWN);
 });
+
+test('new saved configuration without a client override discovers using the bundled client', async t => {
+    const {COWAY_PUBLIC_CLIENT_ID} = require('../dist/auth/public-client');
+    const {root, store, pair} = fixture(t);
+    await pair();
+    await store.update(state => {
+        state.binding.clientId = COWAY_PUBLIC_CLIENT_ID;
+        state.session.clientId = COWAY_PUBLIC_CLIENT_ID;
+    });
+    const config = {platform: 'Coway', authMode: 'device', region: 'KOR'};
+    const {finish, calls, legacy} = launch(t, root, config, () => page([]));
+    await finish();
+    assert.deepEqual(calls.map(c => c.url), [placesUrl]);
+    assert.equal(legacy.mock.callCount(), 0);
+});

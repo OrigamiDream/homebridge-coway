@@ -7,6 +7,7 @@ import {MarvelAirPurifier} from "./accessories/air-purifiers/marvel-air-purifier
 import {DriverWaterPurifier} from "./accessories/water-purifiers/driver-water-purifier";
 import {Device} from "./interfaces/device";
 import {CowayId} from "./auth/coway-id";
+import {COWAY_PUBLIC_CLIENT_ID} from "./auth/public-client";
 import {Reconnect} from "./auth/http";
 import {DiscoveryStatus, SessionStore, validClient} from "./auth/store";
 import {IoCareDiscovery} from "./iocare";
@@ -51,7 +52,8 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         const legacy = config.authMode === "legacy" ||
             (config.authMode === undefined && config.clientId === undefined && config.username && config.password);
         if (!legacy) {
-            if ((config.authMode !== undefined && config.authMode !== "device") || !validClient(config.clientId)) {
+            const clientId = config.clientId === undefined ? COWAY_PUBLIC_CLIENT_ID : config.clientId;
+            if ((config.authMode !== undefined && config.authMode !== "device") || !validClient(clientId)) {
                 this.log.warn("Configure Coway ID in the plugin settings. Cached devices remain unavailable.");
                 return;
             }
@@ -59,7 +61,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
                 this.log.warn("Select a supported IoCare region in Coway settings and restart Homebridge. Discovery is disabled.");
                 return;
             }
-            api.on(APIEvent.DID_FINISH_LAUNCHING, () => this.observePairing(config.clientId, config.region));
+            api.on(APIEvent.DID_FINISH_LAUNCHING, () => this.observePairing(clientId, config.region));
             return;
         }
         this.log.warn("Using existing legacy password sign-in. Coway is retiring this method.");

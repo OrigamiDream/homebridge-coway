@@ -74,10 +74,11 @@ export class CowayId {
     }
 
     // Explicit UI action only. Drop local credentials even when revocation is offline.
-    async signOut(clientId: string): Promise<void> {
-        const current = await this.store.read();
+    async signOut(clientId: string, expected?: Awaited<ReturnType<SessionStore["read"]>>): Promise<void> {
+        const current = expected ?? await this.store.read();
         const session = await this.store.withRefreshLock(() => this.store.update(state => {
-            if (state.binding?.clientId !== clientId || state.session?.pairing !== current?.session?.pairing ||
+            if (state.binding?.clientId !== clientId || state.binding?.account !== current?.binding?.account ||
+                state.session?.pairing !== current?.session?.pairing ||
                 state.pending !== current?.pending) throw new Reconnect();
             const old = state.session;
             delete state.session;
