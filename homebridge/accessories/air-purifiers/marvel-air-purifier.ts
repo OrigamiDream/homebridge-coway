@@ -1,7 +1,6 @@
 import {Accessory, AccessoryResponses} from "../accessory";
-import {
+import type {
     API,
-    CharacteristicEventTypes,
     CharacteristicGetCallback,
     CharacteristicSetCallback,
     CharacteristicValue,
@@ -55,29 +54,23 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
         ctx.indoorAirQuality = this.getIndoorAirQuality(statusInfo);
         ctx.controlInfo = this.getControlInfo(controlInfo);
 
-        await this.refreshCharacteristics(() => {
-            // Air Purifiers
-            this.airPurifierService?.setCharacteristic(this.api.hap.Characteristic.Active, ctx.controlInfo.on);
-            this.airPurifierService?.setCharacteristic(this.api.hap.Characteristic.CurrentAirPurifierState, this.getCurrentAirPurifierState(ctx));
-            this.airPurifierService?.setCharacteristic(this.api.hap.Characteristic.TargetAirPurifierState, this.getPurifierDrivingStrategy(ctx));
-            this.airPurifierService?.setCharacteristic(this.api.hap.Characteristic.RotationSpeed, this.getRotationSpeedPercentage(ctx));
+        // Device reports must not invoke HomeKit write handlers.
+        const {Characteristic} = this.api.hap;
+        this.airPurifierService?.updateCharacteristic(Characteristic.Active,
+            ctx.controlInfo.on ? Characteristic.Active.ACTIVE : Characteristic.Active.INACTIVE);
+        this.airPurifierService?.updateCharacteristic(Characteristic.CurrentAirPurifierState, this.getCurrentAirPurifierState(ctx));
+        this.airPurifierService?.updateCharacteristic(Characteristic.TargetAirPurifierState, this.getPurifierDrivingStrategy(ctx));
+        this.airPurifierService?.updateCharacteristic(Characteristic.RotationSpeed, this.getRotationSpeedPercentage(ctx));
 
-            // Lightbulbs
-            this.lightbulbService?.setCharacteristic(this.api.hap.Characteristic.On, ctx.controlInfo.on && ctx.controlInfo.lightbulbInfo.on);
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.Brightness, this.lightbulbService, this.getLightbulbBrightnessPercentage(ctx));
+        this.lightbulbService?.updateCharacteristic(Characteristic.On, ctx.controlInfo.on && ctx.controlInfo.lightbulbInfo.on);
+        this.updateOptionalCharacteristic(Characteristic.Brightness, this.lightbulbService, this.getLightbulbBrightnessPercentage(ctx));
 
-            // Air Quality
-            this.airQualityService?.setCharacteristic(this.api.hap.Characteristic.AirQuality, this.getCurrentAirQuality(ctx));
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.PM10Density, this.airQualityService, ctx.indoorAirQuality.pm10Density);
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.PM2_5Density, this.airQualityService, ctx.indoorAirQuality.pm25Density);
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.VOCDensity, this.airQualityService, ctx.indoorAirQuality.vocDensity);
-
-            // Humidity Sensors
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.CurrentRelativeHumidity, this.humiditySensorService, ctx.indoorAirQuality.humidity);
-
-            // Temperature Sensors
-            this.setOptionalCharacteristic(this.api.hap.Characteristic.CurrentTemperature, this.temperatureSensorService, ctx.indoorAirQuality.temperature);
-        });
+        this.airQualityService?.updateCharacteristic(Characteristic.AirQuality, this.getCurrentAirQuality(ctx));
+        this.updateOptionalCharacteristic(Characteristic.PM10Density, this.airQualityService, ctx.indoorAirQuality.pm10Density);
+        this.updateOptionalCharacteristic(Characteristic.PM2_5Density, this.airQualityService, ctx.indoorAirQuality.pm25Density);
+        this.updateOptionalCharacteristic(Characteristic.VOCDensity, this.airQualityService, ctx.indoorAirQuality.vocDensity);
+        this.updateOptionalCharacteristic(Characteristic.CurrentRelativeHumidity, this.humiditySensorService, ctx.indoorAirQuality.humidity);
+        this.updateOptionalCharacteristic(Characteristic.CurrentTemperature, this.temperatureSensorService, ctx.indoorAirQuality.temperature);
     }
 
     createPayload(endpoint: EndpointPath): IoCarePayloadRequest | undefined {
@@ -182,10 +175,10 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
 
         const service = this.ensureServiceAvailability(this.api.hap.Service.Lightbulb);
         service.getCharacteristic(this.api.hap.Characteristic.On)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 callback(undefined, ctx.controlInfo.on && ctx.controlInfo.lightbulbInfo.on);
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const enabled = !!value;
                 if(ctx.controlInfo.lightbulbInfo.on === enabled) {
                     callback(undefined);
@@ -212,7 +205,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                     maxValue: 100.0, // Up to level 3
                     minStep: LIGHTBULB_BRIGHTNESS_UNIT
                 })
-                .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+                .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     if(!ctx.controlInfo.on) {
                         callback(undefined, 0); // zero brightness when the purifier turned off
                         return;
@@ -220,7 +213,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                     let brightness = ctx.controlInfo.lightbulbInfo.brightness!! * LIGHTBULB_BRIGHTNESS_UNIT;
                     callback(undefined, brightness);
                 }))
-                .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+                .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                     const brightness = Math.round((value as number) / LIGHTBULB_BRIGHTNESS_UNIT);
 
                     if(ctx.controlInfo.lightbulbInfo.brightness === brightness) {
@@ -260,11 +253,11 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     registerAirPurifierService(): Service {
         const service = this.ensureServiceAvailability(this.api.hap.Service.AirPurifier);
         service.getCharacteristic(this.api.hap.Characteristic.Active)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 callback(undefined, ctx.controlInfo.on ? this.api.hap.Characteristic.Active.ACTIVE : this.api.hap.Characteristic.Active.INACTIVE);
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 const enabled = !!value;
                 if(enabled === ctx.controlInfo.on) {
@@ -278,8 +271,8 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                         ctx.controlInfo.lightbulbInfo.brightness = 0;
                     }
                     setTimeout(() => {
-                        this.lightbulbService?.setCharacteristic(this.api.hap.Characteristic.On, ctx.controlInfo.on && ctx.controlInfo.lightbulbInfo.on);
-                        this.setOptionalCharacteristic(this.api.hap.Characteristic.Brightness, this.lightbulbService, this.getLightbulbBrightnessPercentage(ctx));
+                        this.lightbulbService?.updateCharacteristic(this.api.hap.Characteristic.On, ctx.controlInfo.on && ctx.controlInfo.lightbulbInfo.on);
+                        this.updateOptionalCharacteristic(this.api.hap.Characteristic.Brightness, this.lightbulbService, this.getLightbulbBrightnessPercentage(ctx));
                     }, 0);
                 }
 
@@ -288,17 +281,17 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
             }));
 
         service.getCharacteristic(this.api.hap.Characteristic.CurrentAirPurifierState)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 callback(undefined, this.getCurrentAirPurifierState(ctx));
             }));
 
         service.getCharacteristic(this.api.hap.Characteristic.TargetAirPurifierState)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 callback(undefined, this.getPurifierDrivingStrategy(ctx));
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 if(!ctx.controlInfo.on || ctx.controlInfo.fanSpeed == FanSpeed.SHUTDOWN) {
                     callback(undefined);
@@ -330,19 +323,14 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                 maxValue: 100, // Up to level 6
                 minStep: ROTATION_SPEED_UNIT
             })
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 callback(undefined, this.getRotationSpeedPercentage(ctx));
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 const oldRotationSpeed = this.getRotationSpeed(ctx);
                 const newRotationSpeed = parseInt(((value as number) / ROTATION_SPEED_UNIT).toFixed(0));
-                if(ctx.controlInfo.mode == Mode.AUTO_DRIVING && this.characteristicRefreshing) {
-                    // When it's on refreshing and auto driving mode, ignore the updates
-                    callback(undefined);
-                    return;
-                }
                 if(oldRotationSpeed === newRotationSpeed) {
                     callback(undefined);
                     return;
@@ -395,25 +383,25 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
 
         const service = this.ensureServiceAvailability(this.api.hap.Service.AirQualitySensor);
         service.getCharacteristic(this.api.hap.Characteristic.AirQuality)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 callback(undefined, this.getCurrentAirQuality(ctx));
             }));
 
         if(this.isNotNull(airQuality.pm10Density)) {
             service.getCharacteristic(this.api.hap.Characteristic.PM10Density)
-                .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+                .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     callback(undefined, airQuality.pm10Density);
                 }));
         }
         if(this.isNotNull(airQuality.pm25Density)) {
             service.getCharacteristic(this.api.hap.Characteristic.PM2_5Density)
-                .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+                .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     callback(undefined, airQuality.pm25Density);
                 }));
         }
         if(this.isNotNull(airQuality.vocDensity)) {
             service.getCharacteristic(this.api.hap.Characteristic.VOCDensity)
-                .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+                .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     callback(undefined, airQuality.vocDensity);
                 }));
         }
@@ -423,7 +411,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     registerHumiditySensorService(): Service {
         const service = this.ensureServiceAvailability(this.api.hap.Service.HumiditySensor);
         service.getCharacteristic(this.api.hap.Characteristic.CurrentRelativeHumidity)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 const airQuality = ctx.indoorAirQuality ?? {};
 
@@ -436,7 +424,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     registerTemperatureSensorService(): Service {
         const service = this.ensureServiceAvailability(this.api.hap.Service.TemperatureSensor);
         service.getCharacteristic(this.api.hap.Characteristic.CurrentTemperature)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 const airQuality = ctx.indoorAirQuality ?? {};
 
@@ -464,7 +452,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
             const service = new this.api.hap.Service.FilterMaintenance(filterName, filter.filterCode);
 
             service.getCharacteristic(this.api.hap.Characteristic.FilterChangeIndication)
-                .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+                .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     // Filter Change Indication GET
                     const percentage = _getPercentage(this.platformAccessory.context as MarvelAirPurifierInterface, filterName);
 
@@ -477,7 +465,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                     callback(undefined, indication);
                 }));
             service.getCharacteristic(this.api.hap.Characteristic.FilterLifeLevel)
-                .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+                .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     // Filter Life Level GET
                     const percentage = _getPercentage(this.platformAccessory.context as MarvelAirPurifierInterface, filterName);
                     callback(undefined, percentage);

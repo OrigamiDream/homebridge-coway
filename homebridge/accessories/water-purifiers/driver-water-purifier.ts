@@ -1,7 +1,6 @@
 import {Accessory, AccessoryResponses} from "../accessory";
-import {
+import type {
     API,
-    CharacteristicEventTypes,
     CharacteristicGetCallback,
     CharacteristicSetCallback,
     CharacteristicValue,
@@ -46,20 +45,16 @@ export class DriverWaterPurifier extends Accessory<DriverWaterPurifierInterface>
         const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
         ctx.controlInfo = this.getControlInfo(controlInfo);
 
-        await this.refreshCharacteristics(() => {
-            // Valve
-            this.valveService?.setCharacteristic(this.api.hap.Characteristic.Active, this.getValveActivity(ctx));
-            this.valveService?.setCharacteristic(this.api.hap.Characteristic.InUse, this.getValveState(ctx));
+        const {Characteristic} = this.api.hap;
+        this.valveService?.updateCharacteristic(Characteristic.Active, this.getValveActivity(ctx));
+        this.valveService?.updateCharacteristic(Characteristic.InUse, this.getValveState(ctx));
 
-            // Locks
-            const coldWaterState = this.getColdWaterLockState(ctx);
-            const hotWaterState = this.getHotWaterLockState(ctx);
-
-            this.coldWaterLockService?.setCharacteristic(this.api.hap.Characteristic.LockTargetState, coldWaterState.targetState);
-            this.coldWaterLockService?.setCharacteristic(this.api.hap.Characteristic.LockCurrentState, coldWaterState.currentState);
-            this.hotWaterLockService?.setCharacteristic(this.api.hap.Characteristic.LockTargetState, hotWaterState.targetState);
-            this.hotWaterLockService?.setCharacteristic(this.api.hap.Characteristic.LockCurrentState, hotWaterState.currentState);
-        });
+        const coldWaterState = this.getColdWaterLockState(ctx);
+        const hotWaterState = this.getHotWaterLockState(ctx);
+        this.coldWaterLockService?.updateCharacteristic(Characteristic.LockTargetState, coldWaterState.targetState);
+        this.coldWaterLockService?.updateCharacteristic(Characteristic.LockCurrentState, coldWaterState.currentState);
+        this.hotWaterLockService?.updateCharacteristic(Characteristic.LockTargetState, hotWaterState.targetState);
+        this.hotWaterLockService?.updateCharacteristic(Characteristic.LockCurrentState, hotWaterState.currentState);
     }
 
     async configure() {
@@ -98,21 +93,21 @@ export class DriverWaterPurifier extends Accessory<DriverWaterPurifierInterface>
     registerValveService(): Service {
         const service = this.ensureServiceAvailability(this.api.hap.Service.Valve);
         service.getCharacteristic(this.api.hap.Characteristic.Active)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 callback(undefined, this.getValveActivity(ctx));
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet((value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet((value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 // TODO: Implement the SET characteristic handler
                 callback(new Error("NOT IMPLEMENTED"));
             }));
         service.getCharacteristic(this.api.hap.Characteristic.InUse)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 callback(undefined, this.getValveState(ctx));
             }));
         service.getCharacteristic(this.api.hap.Characteristic.ValveType)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 callback(undefined, this.api.hap.Characteristic.ValveType.WATER_FAUCET);
             }));
         return service;
@@ -121,16 +116,16 @@ export class DriverWaterPurifier extends Accessory<DriverWaterPurifierInterface>
     registerColdWaterLockService(): Service {
         const service = this.ensureServiceAvailability(this.api.hap.Service.LockMechanism, "Cold Water", "cold");
         service.getCharacteristic(this.api.hap.Characteristic.LockCurrentState)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 callback(undefined, this.getColdWaterLockState(ctx).currentState);
             }));
         service.getCharacteristic(this.api.hap.Characteristic.LockTargetState)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 callback(undefined, this.getColdWaterLockState(ctx).targetState);
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 let locked;
                 if(value === this.api.hap.Characteristic.LockTargetState.SECURED) {
@@ -151,16 +146,16 @@ export class DriverWaterPurifier extends Accessory<DriverWaterPurifierInterface>
     registerHotWaterLockService(): Service {
         const service = this.ensureServiceAvailability(this.api.hap.Service.LockMechanism, "Hot Water", "hot");
         service.getCharacteristic(this.api.hap.Characteristic.LockCurrentState)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 callback(undefined, this.getHotWaterLockState(ctx).currentState);
             }));
         service.getCharacteristic(this.api.hap.Characteristic.LockTargetState)
-            .on(CharacteristicEventTypes.GET, this.wrapGet((callback: CharacteristicGetCallback) => {
+            .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 callback(undefined, this.getHotWaterLockState(ctx).targetState);
             }))
-            .on(CharacteristicEventTypes.SET, this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
+            .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const ctx = this.platformAccessory.context as DriverWaterPurifierInterface;
                 let locked;
                 if(value === this.api.hap.Characteristic.LockTargetState.SECURED) {

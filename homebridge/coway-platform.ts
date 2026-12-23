@@ -1,4 +1,4 @@
-import {API, APIEvent, DynamicPlatformPlugin, HAPStatus, Logging, PlatformAccessory, PlatformConfig} from "homebridge";
+import type {API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig} from "homebridge";
 import {AccessToken, CowayService} from "./coway";
 import {CowayConfig} from "./interfaces/config";
 import {Accessory, AccessoryInterface} from "./accessories/accessory";
@@ -11,7 +11,6 @@ import {COWAY_PUBLIC_CLIENT_ID} from "./auth/public-client";
 import {Reconnect} from "./auth/http";
 import {DiscoveryStatus, SessionStore, validClient} from "./auth/store";
 import {IoCareDiscovery} from "./iocare";
-import compareSemanticVersion from "semver-compare";
 
 const discoveryMessages: Record<DiscoveryStatus, string> = {
     no_places: "IoCare returned no places for Korea.",
@@ -45,7 +44,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
                 private readonly api: API) {
 
         this.service = new CowayService(this.log);
-        api.on(APIEvent.SHUTDOWN, () => {
+        api.on("shutdown", () => {
             this.stopped = true;
             clearTimeout(this.timer);
         });
@@ -62,7 +61,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
                 this.log.warn("Select a supported IoCare region in Coway settings and restart Homebridge. Discovery is disabled.");
                 return;
             }
-            api.on(APIEvent.DID_FINISH_LAUNCHING, () => this.observePairing(clientId, config.region));
+            api.on("didFinishLaunching", () => this.observePairing(clientId, config.region));
             return;
         }
         this.log.warn("Using existing legacy password sign-in. Coway is retiring this method.");
@@ -70,13 +69,8 @@ export class CowayPlatform implements DynamicPlatformPlugin {
             this.log.warn("Legacy configuration is incomplete.");
             return;
         }
-        const hapVersion = api.hap.HAPLibraryVersion();
-        if (compareSemanticVersion(hapVersion, "0.10.3") < 0) {
-            this.log.error("The HAP-NodeJS prerequisite version is 0.10.3. Currently on " + hapVersion);
-            return;
-        }
         this.config = {username: config.username, password: config.password};
-        api.on(APIEvent.DID_FINISH_LAUNCHING, async () => {
+        api.on("didFinishLaunching", async () => {
             try {
                 this.accessToken = await this.service.signIn(this.config);
                 if (this.accessToken?.accessToken && await this.configureCowayDevices()) {
@@ -146,7 +140,8 @@ export class CowayPlatform implements DynamicPlatformPlugin {
     // A cached HAP characteristic with no listener can accept a write locally.
     // Fail closed until a compatible driver can handle the device.
     private setUnavailable(accessory: PlatformAccessory, unavailable: boolean) {
-        const reject = () => { throw new this.api.hap.HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE); };
+        const {HapStatusError, HAPStatus} = this.api.hap;
+        const reject = () => { throw new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE); };
         for (const service of accessory.services) {
             if (service.UUID === this.api.hap.Service.AccessoryInformation.UUID) continue;
             for (const characteristic of service.characteristics) {

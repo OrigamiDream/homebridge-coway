@@ -1,17 +1,11 @@
 {
   "compilerOptions": {
-    "target": "ES2019",
-    "module": "CommonJS",
-    "lib": [
-      "ES2015",
-      "ES2016",
-      "ES2017",
-      "ES2018",
-      "ES2019",
-      "DOM"
-    ],
+    "target": "ES2022",
+    "module": "NodeNext",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
     "sourceMap": true,
-    "rootDirs": ["homebridge"],
+    "rootDir": "homebridge",
     "outDir": "dist",
     "strict": true,
     "esModuleInterop": true,

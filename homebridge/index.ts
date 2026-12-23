@@ -1,4 +1,4 @@
-import {API} from "homebridge";
+import type {API} from "homebridge";
 import {CowayPlatform} from "./coway-platform";
 import {Constants} from "./enumerations";
 

@@ -1,9 +1,8 @@
-import {
+import type {
     API, Characteristic,
     CharacteristicGetCallback,
     CharacteristicSetCallback,
     CharacteristicValue,
-    HAPStatus,
     Logging,
     PlatformAccessory,
     Service,
@@ -31,7 +30,6 @@ interface ExpirablePayloadCommand extends PayloadCommand {
 
 const COMMAND_MAXIMUM_SKIPS = 3;
 
-export type CharacteristicRefreshingCallback = () => void | Promise<void>;
 export type CharacteristicGetListener = (callback: CharacteristicGetCallback) => void;
 export type CharacteristicSetListener = (value: CharacteristicValue, callback: CharacteristicSetCallback) => void;
 
@@ -44,7 +42,6 @@ export class Accessory<T extends AccessoryInterface> {
     protected config?: CowayConfig = undefined;
     protected accessToken?: AccessToken = undefined;
 
-    protected characteristicRefreshing = false;
     protected isConnected = false;
 
     constructor(protected readonly log: Logging,
@@ -107,11 +104,11 @@ export class Accessory<T extends AccessoryInterface> {
         }
     }
 
-    protected setOptionalCharacteristic<T extends WithUUID<{
+    protected updateOptionalCharacteristic<T extends WithUUID<{
         new (): Characteristic
     }>>(name: string | T, service?: Service, value?: CharacteristicValue) {
-        if(this.isNotNull(value)) {
-            service?.setCharacteristic(name, value!!);
+        if(value !== undefined) {
+            service?.updateCharacteristic(name, value);
         }
     }
 
@@ -216,14 +213,6 @@ export class Accessory<T extends AccessoryInterface> {
         }
     }
 
-    async refreshCharacteristics(callback: CharacteristicRefreshingCallback) {
-        this.characteristicRefreshing = true;
-        if(this.isConnected) {
-            await callback();
-        }
-        this.characteristicRefreshing = false;
-    }
-
     async configure() {
         const service = this.ensureServiceAvailability(this.api.hap.Service.AccessoryInformation);
         service.setCharacteristic(this.api.hap.Characteristic.Manufacturer, "Coway Co.,Ltd.");
@@ -261,7 +250,7 @@ export class Accessory<T extends AccessoryInterface> {
     wrapGet(listener: CharacteristicGetListener): CharacteristicGetListener {
         return (callback: CharacteristicGetCallback) => {
             if(!this.isConnected) {
-                callback(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+                callback(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
                 return;
             }
             listener(callback);
@@ -271,7 +260,7 @@ export class Accessory<T extends AccessoryInterface> {
     wrapSet(listener: CharacteristicSetListener): CharacteristicSetListener {
         return (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
             if(!this.isConnected) {
-                callback(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+                callback(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
                 return;
             }
             listener(value, callback);

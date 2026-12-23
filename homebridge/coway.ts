@@ -1,4 +1,4 @@
-import {Logging} from "homebridge";
+import type {Logging} from "homebridge";
 import {CowayConfig} from "./interfaces/config";
 import axios, {AxiosRequestConfig, AxiosResponse} from "axios";
 import {Constants, Field, IoCareEndpoint, URL} from "./enumerations";

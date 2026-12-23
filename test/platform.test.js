@@ -2,14 +2,26 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { format } = require('node:util');
 const { dirname, join } = require('node:path');
-// Homebridge 1 and 2 keep the API beside their entry points in lib and dist respectively.
-const { HomebridgeAPI } = require(join(dirname(require.resolve('homebridge')), 'api.js'));
+const { pathToFileURL } = require('node:url');
 const { clientId, fixture, IOCARE, ok } = require('./fixtures');
 const http = require('../dist/auth/http');
 const { CowayService } = require('../dist/coway');
 const { MarvelAirPurifier } = require('../dist/accessories/air-purifiers/marvel-air-purifier');
 const { EndpointPath } = require('../dist/enumerations');
 const plugin = require('..');
+
+// Only the tests instantiate Homebridge's internal API. The plugin receives it from the host.
+let HomebridgeAPI;
+test.before(async () => {
+    const path = join(dirname(require.resolve('homebridge')), 'api.js');
+    ({HomebridgeAPI} = await import(pathToFileURL(path).href));
+});
+
+test('ES module and CommonJS entry points expose the same Coway initializer', async () => {
+    const {default: initialize} = await import('homebridge-coway');
+    assert.equal(initialize, plugin);
+    assert.equal(initialize, require('homebridge-coway'));
+});
 
 function launch(t, root, config, response) {
     const api = new HomebridgeAPI();
@@ -211,6 +223,50 @@ test('existing password config uses legacy only, page zero never removes or refr
     assert.deepEqual(calls, []);
 });
 
+test('water status updates the valve without writing to it, and a HomeKit lock change sends one command', async t => {
+    const {root} = fixture(t);
+    const {api, platform} = launch(t, root, {platform: 'Coway', username: 'legacy', password: 'fixture'});
+    const {Service, Characteristic} = api.hap;
+    const writes = t.mock.method(CowayService.prototype, 'executeSetPayloads', async () => {});
+    t.mock.method(CowayService.prototype, 'executeIoCareGetPayload', async () => ({
+        data: {netStatus: true, controlStatus: {'0002': '0', '0003': '1', '0014': '0', '000D': '21'}}
+    }));
+    await platform.addAccessory({barcode: 'WATER', dvcTypeCd: '001', dvcNick: 'Fixture', dvcModel: 'Test'});
+    const driver = platform.accessories.at(-1);
+    const item = driver.getPlatformAccessory();
+    await driver.refresh(await driver.refreshDevice());
+    const active = item.getService(Service.Valve).getCharacteristic(Characteristic.Active);
+    assert.equal(active.value, Characteristic.Active.ACTIVE);
+    const cold = item.getServiceById(Service.LockMechanism, 'cold').getCharacteristic(Characteristic.LockTargetState);
+    assert.equal(await cold.handleGetRequest(), Characteristic.LockTargetState.SECURED);
+    assert.equal(writes.mock.callCount(), 0);
+    await cold.handleSetRequest(Characteristic.LockTargetState.UNSECURED);
+    assert.deepEqual(writes.mock.calls.map(call => call.arguments[1]), [[{key: '0002', value: '1'}]]);
+});
+
+test('air status never sends a light command when power is off, and HomeKit can turn power on', async t => {
+    const {root} = fixture(t);
+    const {api, platform} = launch(t, root, {platform: 'Coway', username: 'legacy', password: 'fixture'});
+    const {Service, Characteristic} = api.hap;
+    const writes = t.mock.method(CowayService.prototype, 'executeSetPayloads', async () => {});
+    t.mock.method(CowayService.prototype, 'executeIoCareGetPayload', async path => ({
+        data: path.includes('/control')
+            ? {netStatus: true, controlStatus: {'0001': '0', '0003': '99', '0007': '0', '0031': '2'}}
+            : {IAQ: {humidity: '44'}}
+    }));
+    await platform.addAccessory({barcode: 'AIR', dvcTypeCd: '004', dvcNick: 'Fixture', dvcModel: 'Test'});
+    const driver = platform.accessories.at(-1);
+    const item = driver.getPlatformAccessory();
+    await driver.refresh(await driver.refreshDevice());
+    const light = item.getService(Service.Lightbulb).getCharacteristic(Characteristic.On);
+    assert.equal(await light.handleGetRequest(), false);
+    const active = item.getService(Service.AirPurifier).getCharacteristic(Characteristic.Active);
+    assert.equal(await active.handleGetRequest(), Characteristic.Active.INACTIVE);
+    assert.equal(writes.mock.callCount(), 0);
+    await active.handleSetRequest(Characteristic.Active.ACTIVE);
+    assert.deepEqual(writes.mock.calls.map(call => call.arguments[1]), [[{key: '0001', value: '1'}]]);
+});
+
 for (const dvcTypeCd of ['004', '001']) {
     test('offline legacy device ' + dvcTypeCd + ' retains its identity across a cache restart', async t => {
         const {root} = fixture(t);
@@ -232,6 +288,12 @@ for (const dvcTypeCd of ['004', '001']) {
         assert.equal(cached.context.deviceType, dvcTypeCd);
         assert.equal(cached.context.deviceInfo.barcode, device.barcode);
         assert.equal(cached.context.configured, true);
+        const {Service, Characteristic, HAPStatus} = restored.api.hap;
+        const service = cached.getService(dvcTypeCd === '004' ? Service.AirPurifier : Service.Valve);
+        const active = service.getCharacteristic(Characteristic.Active);
+        const unavailable = err => err === HAPStatus.SERVICE_COMMUNICATION_FAILURE;
+        await assert.rejects(active.handleGetRequest(), unavailable);
+        await assert.rejects(active.handleSetRequest(Characteristic.Active.ACTIVE), unavailable);
     });
 }
 

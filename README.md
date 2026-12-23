@@ -5,6 +5,12 @@
 Homebridge Coway is a homebridge plugin to support Coway purifier products in Apple Home Ecosystem.
 Features include water purifiers with locks and air purifiers with air quality, humidity, temperature, and more.
 
+## Homebridge compatibility
+
+The plugin supports Homebridge 1.x starting at 1.8.0 and Homebridge 2.x. It uses HomeKit (HAP) and keeps the existing `Coway` platform name and accessory IDs.
+
+Use Node.js 22.12 or later in the 22.x line, 24.x, or 26.x. Choose a version supported by your Homebridge release too. [Homebridge 2.6.0](https://github.com/homebridge/homebridge/blob/v2.6.0/package.json) requires at least 22.20 on the 22.x line.
+
 ## Coway ID preview
 
 **Coway ID currently supports pairing and a read-only discovery check.** Applying it leaves cached accessories in HomeKit with their existing UUIDs, but readings and commands are unavailable. Keep a working legacy configuration in place if you need those features. Existing username/password configurations still select legacy sign-in and log a retirement warning. Coway ID never falls back to password sign-in.
