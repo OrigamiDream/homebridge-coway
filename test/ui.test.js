@@ -148,3 +148,40 @@ test('an unbound saved test ID falls back to the bundled release client', async 
     await elements.start.onclick();
     assert.deepEqual(requests, [['/status', clientId], ['/status', undefined], ['/start', undefined]]);
 });
+
+test('polling preserves the text node backing the visible approval code', async () => {
+    const html = readFileSync(require.resolve('../homebridge-ui/public/index.html'), 'utf8');
+    const elements = Object.fromEntries(Array.from(html.matchAll(/id="(\w+)"/g), ([, id]) =>
+        [id, {removeAttribute(key) {delete this[key];}}]));
+    let timer;
+    let approval;
+    let codeNode = {value: ''};
+    Object.defineProperty(elements.code, 'textContent', {
+        get: () => codeNode.value,
+        set: value => {codeNode = {value};}
+    });
+    const homebridge = {
+        getPluginConfig: async () => [],
+        async request(path) {
+            if (path === '/start') approval = {phase: 'pending', userCode: 'ABCD-1234'};
+            if (path === '/cancel') approval = undefined;
+            return approval ?? {phase: 'idle'};
+        }
+    };
+    await runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
+        homebridge, document: {getElementById: id => elements[id]},
+        setTimeout: fn => {timer = fn;}, clearTimeout: () => {timer = undefined;}
+    });
+    await elements.start.onclick();
+    assert.equal(codeNode.value, 'ABCD-1234');
+    const selected = codeNode;
+    await timer();
+    await timer();
+    assert.equal(codeNode, selected, 'unchanged polling must keep the selected text node');
+    approval = {phase: 'pending', userCode: 'EFGH-5678'};
+    await timer();
+    assert.equal(codeNode.value, 'EFGH-5678');
+    assert.notEqual(codeNode, selected);
+    await elements.cancel.onclick();
+    assert.equal(codeNode.value, '');
+});

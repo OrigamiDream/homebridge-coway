@@ -22,6 +22,11 @@
 <script>
 (async () => {
     const el = id => document.getElementById(id);
+    // Replacing even identical text detaches the selected text node during polling.
+    const setText = (id, text) => {
+        const element = el(id);
+        if (element.textContent !== text) element.textContent = text;
+    };
     const labels = {
         idle: '',
         starting: 'Requesting a code…',
@@ -67,22 +72,26 @@
                 message += ' ' + discovery[result.discovery];
             }
         }
-        el('status').textContent = message;
+        setText('status', message);
         el('approval').hidden = phase !== 'pending';
-        el('uri').textContent = verificationUri || '';
-        if (verificationUri) el('uri').href = verificationUri;
+        setText('uri', verificationUri || '');
+        if (verificationUri) {
+            if (el('uri').href !== verificationUri) el('uri').href = verificationUri;
+        }
         else el('uri').removeAttribute('href');
-        el('code').textContent = userCode || '';
+        setText('code', userCode || '');
         el('qr').hidden = !qr;
-        if (qr) el('qr').src = qr;
+        if (qr) {
+            if (el('qr').src !== qr) el('qr').src = qr;
+        }
         else el('qr').removeAttribute('src');
-        el('expiry').textContent = expiresAt ? 'Expires at ' + new Date(expiresAt).toLocaleTimeString() : '';
+        setText('expiry', expiresAt ? 'Expires at ' + new Date(expiresAt).toLocaleTimeString() : '');
         el('start').hidden = active || (phase === 'connected' && !configured);
         el('start').disabled = phase === 'other_client';
-        el('start').textContent = paired ? 'Sign In Again' : 'Sign In';
+        setText('start', paired ? 'Sign In Again' : 'Sign In');
         el('cancel').hidden = !active;
         el('out').hidden = active || (!bound && phase !== 'other_client');
-        el('out').textContent = phase === 'other_client' ? 'Disconnect' : 'Sign Out';
+        setText('out', phase === 'other_client' ? 'Disconnect' : 'Sign Out');
         el('out').onclick = () => request(phase === 'other_client' ? 'signOutPrevious' : 'signOut');
         el('apply').hidden = phase !== 'connected' || !paired || configured;
         if (active) timer = setTimeout(() => request('status'), 1500);
@@ -90,7 +99,7 @@
     async function request(action) {
         clearTimeout(timer);
         const seq = ++generation;
-        for (const id of buttons) el(id).disabled = true;
+        if (action !== 'status') for (const id of buttons) el(id).disabled = true;
         const send = (path) => homebridge.request('/' + path, clientId === undefined ? {} : {clientId})
             .catch(() => ({phase: 'error'}));
         let result = await send(action);
