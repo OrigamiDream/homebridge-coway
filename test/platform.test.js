@@ -1,7 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { format } = require('node:util');
-const { HomebridgeAPI } = require('homebridge/lib/api');
+const { dirname, join } = require('node:path');
+// Homebridge 1 and 2 keep the API beside their entry points in lib and dist respectively.
+const { HomebridgeAPI } = require(join(dirname(require.resolve('homebridge')), 'api.js'));
 const { clientId, fixture, IOCARE, ok } = require('./fixtures');
 const http = require('../dist/auth/http');
 const { CowayService } = require('../dist/coway');
@@ -25,7 +27,7 @@ function launch(t, root, config, response) {
     });
     const legacy = t.mock.method(CowayService.prototype, 'signIn', async () => undefined);
     for (const method of ['registerPlatformAccessories', 'unregisterPlatformAccessories', 'updatePlatformAccessories']) {
-        api[method] = () => changes.push(method);
+        api.on(method, () => changes.push(method));
     }
     const write = (...args) => log.push(format(...args));
     const platform = new Platform({debug: write, info: write, warn: write, error: write}, config, api);
@@ -217,7 +219,7 @@ for (const dvcTypeCd of ['004', '001']) {
         const device = {barcode: 'OFFLINE', dvcTypeCd, dvcNick: 'Fixture', dvcModel: 'Test', mbrSeq: 'owner'};
         t.mock.method(CowayService.prototype, 'executeIoCareGetPayload', async () => ({data: {netStatus: false}}));
         const registered = [];
-        first.api.registerPlatformAccessories = (_, __, items) => registered.push(...items);
+        first.api.on('registerPlatformAccessories', items => registered.push(...items));
         await first.platform.addAccessory(device);
         assert.equal(registered.length, 1);
 
