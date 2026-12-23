@@ -15,7 +15,7 @@ import {DeviceType, EndpointPath, Field} from "../enumerations";
 import {Device} from "../interfaces/device";
 import {DeviceControlInfoRequest, IoCarePayloadRequest,} from "../interfaces/requests";
 
-export type ServiceType = WithUUID<typeof Service>;
+export type ServiceType = WithUUID<typeof Service> & (new (name: string, subtype?: string) => Service);
 export type AccessoryResponses = { [key in EndpointPath]?: any }
 
 export interface AccessoryInterface {
@@ -85,11 +85,7 @@ export class Accessory<T extends AccessoryInterface> {
         }
         if(!service) {
             displayName = displayName || this.platformAccessory.displayName;
-            if(serviceId) {
-                service = this.platformAccessory.addService(serviceType, displayName, serviceId);
-            } else {
-                service = this.platformAccessory.addService(serviceType, displayName);
-            }
+            service = this.platformAccessory.addService(new serviceType(displayName, serviceId));
         }
         return service;
     }
@@ -98,7 +94,8 @@ export class Accessory<T extends AccessoryInterface> {
         if(!value) {
             return undefined;
         } else {
-            return parseFloat(value);
+            const parsed = parseFloat(value);
+            return Number.isFinite(parsed) ? parsed : undefined;
         }
     }
 
@@ -156,7 +153,7 @@ export class Accessory<T extends AccessoryInterface> {
         }
         const map: AccessoryResponses = {};
         for(let i = 0; i < responses.length; i++) {
-            map[this.endpoints[i]] = responses[i].data;
+            map[this.endpoints[i]] = responses[i]?.data;
         }
         return map;
     }

@@ -1,0 +1,144 @@
+<style>
+  .coway-settings { max-width: 30rem; margin: 0 auto; padding: 1.25rem .75rem; text-align: center; }
+  .coway-settings #uri { overflow-wrap: anywhere; }
+  .coway-settings #qr { max-width: 100%; height: auto; }
+</style>
+<section class="coway-settings" aria-labelledby="coway-title">
+  <h4 id="coway-title">Coway ID</h4>
+  <p>Connect your Coway account.</p>
+  <p id="status" role="status" aria-live="polite"></p>
+  <section hidden id="approval" class="mb-3">
+    <p>Match the code on Coway&#39;s page, then approve.</p>
+    <a id="uri" target="_blank" rel="noopener noreferrer"></a>
+    <strong id="code" class="d-block h3 my-2"></strong>
+    <img id="qr" hidden alt="QR code for the Coway approval page" width="224" height="224">
+    <p id="expiry" class="small"></p>
+  </section>
+  <button type="button" class="btn btn-primary" id="start" disabled>Sign In</button>
+  <button type="button" class="btn btn-secondary" id="cancel" hidden>Cancel</button>
+  <button type="button" class="btn btn-primary" id="apply" hidden>Apply and Save</button>
+  <button type="button" class="btn btn-outline-danger" id="out" hidden>Sign Out</button>
+</section>
+<script>
+(async () => {
+    const el = id => document.getElementById(id);
+    // Replacing even identical text detaches the selected text node during polling.
+    const setText = (id, text) => {
+        const element = el(id);
+        if (element.textContent !== text) element.textContent = text;
+    };
+    const labels = {
+        idle: '',
+        starting: 'Requesting a code…',
+        pending: 'Waiting for approval…',
+        connected: 'Signed in.',
+        cancelled: 'Pairing cancelled.',
+        denied: 'Approval declined.',
+        expired: 'The code expired. Sign in for a new code.',
+        invalid_client: 'Coway did not accept this sign-in configuration.',
+        invalid_grant: 'The sign-in expired. Try again.',
+        reconnect: 'The session ended. Sign in again.',
+        wrong_account: 'A different account was approved. Sign out before switching accounts.',
+        other_client: 'Disconnect the previous connection to continue.',
+        error: 'Could not complete the request. Check your connection and Homebridge storage.'
+    };
+    const errors = {
+        discovery: 'Could not load Coway sign-in settings. Check the connection and plugin version.',
+        authorization: 'Could not obtain a pairing code. Try again.',
+        polling: 'Could not check approval. Request a new code and try again.',
+        verification: 'Could not verify the response. Check the bridge clock and connection.',
+        storage: 'Could not access the session. Check Homebridge storage permissions and disk space.'
+    };
+    const discovery = {
+        no_places: 'No places found in IoCare+.',
+        empty: 'No devices found. Only devices registered in IoCare+ can appear here.',
+        unmapped: 'Devices found. Controls are unavailable.',
+        incomplete: 'Device discovery was incomplete.',
+        failed: 'Device discovery failed.'
+    };
+    const buttons = ['start', 'cancel', 'apply', 'out'];
+    let blocks, saved, clientId, timer, generation = 0;
+    function render(result) {
+        const {phase, paired, bound, verificationUri, userCode, qr, expiresAt} = result;
+        const active = phase === 'starting' || phase === 'pending';
+        const configured = saved.authMode === 'device' && saved.clientId === clientId && saved.region === 'KOR';
+        let message = phase === 'error' ? errors[result.stage] || labels.error : labels[phase] ?? labels.error;
+        if (phase === 'connected') {
+            if (!configured) {
+                message = saved.username || saved.password
+                    ? 'Saving replaces the previous sign-in. Device controls are unavailable.'
+                    : 'Save to check for devices. Controls are unavailable.';
+            } else if (discovery[result.discovery]) {
+                message += ' ' + discovery[result.discovery];
+            }
+        }
+        setText('status', message);
+        el('approval').hidden = phase !== 'pending';
+        setText('uri', verificationUri || '');
+        if (verificationUri) {
+            if (el('uri').href !== verificationUri) el('uri').href = verificationUri;
+        }
+        else el('uri').removeAttribute('href');
+        setText('code', userCode || '');
+        el('qr').hidden = !qr;
+        if (qr) {
+            if (el('qr').src !== qr) el('qr').src = qr;
+        }
+        else el('qr').removeAttribute('src');
+        setText('expiry', expiresAt ? 'Expires at ' + new Date(expiresAt).toLocaleTimeString() : '');
+        el('start').hidden = active || (phase === 'connected' && !configured);
+        el('start').disabled = phase === 'other_client';
+        setText('start', paired ? 'Sign In Again' : 'Sign In');
+        el('cancel').hidden = !active;
+        el('out').hidden = active || (!bound && phase !== 'other_client');
+        setText('out', phase === 'other_client' ? 'Disconnect' : 'Sign Out');
+        el('out').onclick = () => request(phase === 'other_client' ? 'signOutPrevious' : 'signOut');
+        el('apply').hidden = phase !== 'connected' || !paired || configured;
+        if (active) timer = setTimeout(() => request('status'), 1500);
+    }
+    async function request(action) {
+        clearTimeout(timer);
+        const seq = ++generation;
+        if (action !== 'status') for (const id of buttons) el(id).disabled = true;
+        const send = (path) => homebridge.request('/' + path, clientId === undefined ? {} : {clientId})
+            .catch(() => ({phase: 'error'}));
+        let result = await send(action);
+        if (seq !== generation) return;
+        if (clientId !== undefined && ['status', 'signOut'].includes(action) &&
+            ['idle', 'other_client'].includes(result.phase)) {
+            clientId = undefined;
+            result = await send('status');
+            if (seq !== generation) return;
+        }
+        for (const id of buttons) el(id).disabled = false;
+        render(result);
+    }
+    try {
+        blocks = await homebridge.getPluginConfig();
+        saved = blocks[0] || {platform: 'Coway'};
+        clientId = typeof saved.clientId === 'string' && saved.clientId.trim() ? saved.clientId : undefined;
+        el('start').onclick = () => request('start');
+        el('cancel').onclick = () => request('cancel');
+        el('apply').onclick = async () => {
+            for (const id of buttons) el(id).disabled = true;
+            const next = {...saved, authMode: 'device', region: 'KOR'};
+            delete next.username;
+            delete next.password;
+            if (clientId === undefined) delete next.clientId;
+            try {
+                await homebridge.updatePluginConfig([next, ...blocks.slice(1)]);
+                await homebridge.savePluginConfig();
+                saved = next;
+                await request('status');
+                el('status').textContent = 'Saved. Restart Homebridge to use Coway ID.';
+            } catch {
+                for (const id of buttons) el(id).disabled = false;
+                el('status').textContent = 'Could not save. Check the configuration before restarting.';
+            }
+        };
+        await request('status');
+    } catch {
+        el('status').textContent = labels.error;
+    }
+})();
+</script>
