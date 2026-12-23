@@ -209,6 +209,43 @@ test('existing password config uses legacy only, page zero never removes or refr
     assert.deepEqual(calls, []);
 });
 
+for (const dvcTypeCd of ['004', '001']) {
+    test('offline legacy device ' + dvcTypeCd + ' retains its identity across a cache restart', async t => {
+        const {root} = fixture(t);
+        const config = {platform: 'Coway', username: 'legacy', password: 'fixture'};
+        const first = launch(t, root, config);
+        const device = {barcode: 'OFFLINE', dvcTypeCd, dvcNick: 'Fixture', dvcModel: 'Test', mbrSeq: 'owner'};
+        t.mock.method(CowayService.prototype, 'executeIoCareGetPayload', async () => ({data: {netStatus: false}}));
+        const registered = [];
+        first.api.registerPlatformAccessories = (_, __, items) => registered.push(...items);
+        await first.platform.addAccessory(device);
+        assert.equal(registered.length, 1);
+
+        const restored = launch(t, root, config);
+        const serialized = first.api.platformAccessory.serialize(registered[0]);
+        const cached = restored.api.platformAccessory.deserialize(JSON.parse(JSON.stringify(serialized)));
+        restored.platform.configureAccessory(cached);
+        await restored.platform.addAccessory(device);
+        assert.deepEqual(restored.changes, []);
+        assert.equal(cached.context.deviceType, dvcTypeCd);
+        assert.equal(cached.context.deviceInfo.barcode, device.barcode);
+        assert.equal(cached.context.configured, true);
+    });
+}
+
+test('a legacy cache entry missing its identity stays unavailable and reserves its UUID', async t => {
+    const {root} = fixture(t);
+    const {api, platform, changes} = launch(t, root, {platform: 'Coway', username: 'legacy', password: 'fixture'});
+    const cached = new api.platformAccessory('Fixture', api.hap.uuid.generate('UNKNOWN'));
+    const active = cached.addService(api.hap.Service.AirPurifier).getCharacteristic(api.hap.Characteristic.Active);
+    platform.configureAccessory(cached);
+    const reads = t.mock.method(CowayService.prototype, 'executeIoCareGetPayload', async () => ({data: {}}));
+    await platform.addAccessory({barcode: 'UNKNOWN', dvcTypeCd: '004', dvcNick: 'Fixture', dvcModel: 'Test'});
+    assert.equal(reads.mock.callCount(), 0);
+    assert.deepEqual(changes, []);
+    await assert.rejects(active.handleSetRequest(1), err => err === -70402);
+});
+
 test('missing optional sensors do not invalidate control status or yield negative infinity', async () => {
     const api = new HomebridgeAPI();
     const accessory = new api.platformAccessory('Fixture', api.hap.uuid.generate('AA'));

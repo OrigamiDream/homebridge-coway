@@ -30,6 +30,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
     private readonly service: CowayService;
     private readonly config?: CowayConfig;
     private readonly accessories: Accessory<AccessoryInterface>[] = [];
+    private readonly unidentifiedUUIDs = new Set<string>();
     private readonly accessoryRegistry: { [deviceType in DeviceType]: AccessoryTypes } = {
         [DeviceType.DRIVER_WATER_PURIFIER]: DriverWaterPurifier,
         [DeviceType.MARVEL_AIR_PURIFIER]: MarvelAirPurifier
@@ -164,7 +165,11 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         if (!this.config) return;
 
         const accessoryType = this.accessoryRegistry[<DeviceType> context.deviceType];
-        if (!accessoryType || !context.deviceInfo?.barcode) return;
+        if (!accessoryType || !context.deviceInfo?.barcode) {
+            // Homebridge still owns this UUID even when no driver can restore it.
+            this.unidentifiedUUIDs.add(platformAccessory.UUID);
+            return;
+        }
         const accessory = new accessoryType(this.log, this.api, context.deviceInfo, this.service, platformAccessory);
         this.accessories.push(accessory);
         platformAccessory.context.configured = false;
@@ -213,6 +218,10 @@ export class CowayPlatform implements DynamicPlatformPlugin {
     async addAccessory(deviceInfo: Device) {
         const deviceType = <DeviceType> deviceInfo.dvcTypeCd;
         const uuid = this.api.hap.uuid.generate(deviceInfo.barcode);
+        if (this.unidentifiedUUIDs.has(uuid)) {
+            this.log.warn("Cached device identity is incomplete. Controls remain disabled.");
+            return;
+        }
         if(!this.accessories.find(accessory => accessory.getPlatformAccessory().UUID === uuid)) {
             const accessoryType = this.accessoryRegistry[deviceType];
             if(!accessoryType) {
@@ -222,6 +231,8 @@ export class CowayPlatform implements DynamicPlatformPlugin {
             this.log.info("Adding new accessory: %s (%s)", deviceInfo.dvcNick, deviceInfo.prodName);
 
             const platformAccessory = new this.api.platformAccessory(deviceInfo.dvcNick, uuid);
+            // Offline drivers have no live status to populate their initial context.
+            platformAccessory.context = {deviceType, deviceInfo, init: false, configured: false};
             const accessory = new accessoryType(this.log, this.api, deviceInfo, this.service, platformAccessory);
 
             this.accessories.push(accessory);
