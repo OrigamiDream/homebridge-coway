@@ -52,7 +52,7 @@ test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, r
     assert.equal(elements.client, undefined);
     assert.equal(elements.region, undefined);
     assert.equal(elements.start.textContent, 'Sign In');
-    assert.equal(elements.legacy.hidden, false);
+    assert.doesNotMatch(html, /\b(?:test client|release client|Korea|Disconnect Test Pairing)\b/i);
     const next = async () => { if (tick) await tick(); };
     await elements.start.onclick();
     await until(async () => {await next(); return !elements.approval.hidden;});
@@ -94,7 +94,7 @@ test('settings HTML and plugin-ui-utils child IPC: start, cancel, retry, save, r
         setTimeout: fn => {tick = fn;}, clearTimeout: () => {tick = undefined;}
     });
     assert.equal(elements.start.disabled, true);
-    assert.equal(elements.out.textContent, 'Disconnect Test Pairing');
+    assert.equal(elements.out.textContent, 'Disconnect');
     assert.deepEqual(await store.read(), before);
     await elements.out.onclick();
     assert.deepEqual(await store.read(), {deviceId: paired.deviceId});
@@ -123,7 +123,7 @@ test('existing test pairing preserves its client and saves the Korea profile', a
     await runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
         homebridge, document: {getElementById: id => elements[id]}, clearTimeout, setTimeout
     });
-    assert.match(elements.status.textContent, /test client/);
+    assert.match(elements.status.textContent, /Save to check for devices/);
     assert.equal(elements.apply.hidden, false);
     await elements.apply.onclick();
     assert.deepEqual(JSON.parse(JSON.stringify(saved)), [{...original, region: 'KOR'}]);
