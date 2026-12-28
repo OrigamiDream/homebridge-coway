@@ -14,11 +14,7 @@ import {AirQuality, FanSpeed, Field, Light, Mode, Power} from "./enumerations";
 import {DeviceType, EndpointPath} from "../../enumerations";
 import {ControlInfo, FilterInfo, IndoorAirQuality, MarvelAirPurifierInterface} from "./interfaces";
 import {IoCarePayloadRequest} from "../../interfaces/requests";
-
-// Refer to https://github.com/homebridge/HAP-NodeJS/releases/tag/v0.10.3
-// Fix rounding algorithm by @OrigamiDream in #956 and #958
-const LIGHTBULB_BRIGHTNESS_UNIT = 100 / 3.0;
-const ROTATION_SPEED_UNIT = 100 / 6.0;
+import {BRIGHTNESS_STEP, SPEED_STEP, fanLevel, particulateQuality, speedCommand} from "./marvel";
 
 // MARVEL Air Purifier
 export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
@@ -203,18 +199,18 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                     format: this.api.hap.Formats.FLOAT,
                     minValue: 0.0, // auto-driving brightness state (only available with direct hardware control)
                     maxValue: 100.0, // Up to level 3
-                    minStep: LIGHTBULB_BRIGHTNESS_UNIT
+                    minStep: BRIGHTNESS_STEP
                 })
                 .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                     if(!ctx.controlInfo.on) {
                         callback(undefined, 0); // zero brightness when the purifier turned off
                         return;
                     }
-                    let brightness = ctx.controlInfo.lightbulbInfo.brightness!! * LIGHTBULB_BRIGHTNESS_UNIT;
+                    let brightness = ctx.controlInfo.lightbulbInfo.brightness!! * BRIGHTNESS_STEP;
                     callback(undefined, brightness);
                 }))
                 .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
-                    const brightness = Math.round((value as number) / LIGHTBULB_BRIGHTNESS_UNIT);
+                    const brightness = Math.round((value as number) / BRIGHTNESS_STEP);
 
                     if(ctx.controlInfo.lightbulbInfo.brightness === brightness) {
                         callback(undefined);
@@ -321,7 +317,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
                 format: this.api.hap.Formats.FLOAT,
                 minValue: 0,
                 maxValue: 100, // Up to level 6
-                minStep: ROTATION_SPEED_UNIT
+                minStep: SPEED_STEP
             })
             .on("get", this.wrapGet((callback: CharacteristicGetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
@@ -330,7 +326,7 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
             .on("set", this.wrapSet(async (value: CharacteristicValue, callback: CharacteristicSetCallback) => {
                 const ctx = this.platformAccessory.context as MarvelAirPurifierInterface;
                 const oldRotationSpeed = this.getRotationSpeed(ctx);
-                const newRotationSpeed = parseInt(((value as number) / ROTATION_SPEED_UNIT).toFixed(0));
+                const newRotationSpeed = parseInt(((value as number) / SPEED_STEP).toFixed(0));
                 if(oldRotationSpeed === newRotationSpeed) {
                     callback(undefined);
                     return;
@@ -495,59 +491,12 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     }
 
     getCurrentAirQuality(ctx: MarvelAirPurifierInterface) {
-        const pm25 = ctx.indoorAirQuality.pm25Density;
-        const pm10 = ctx.indoorAirQuality.pm10Density;
-        if(!ctx.controlInfo.on) {
-            return this.api.hap.Characteristic.AirQuality.UNKNOWN;
-        }
-
-        const values = [];
-        if(typeof pm10 !== 'undefined') {
-            // PM10 Air Quality
-            let pm10Level;
-            if(pm10 < 0) {
-                pm10Level = this.api.hap.Characteristic.AirQuality.UNKNOWN;
-            } else if(pm10 <= 10) {
-                pm10Level = this.api.hap.Characteristic.AirQuality.EXCELLENT;
-            } else if(pm10 <= 30) {
-                pm10Level = this.api.hap.Characteristic.AirQuality.GOOD;
-            } else if(pm10 <= 80) {
-                pm10Level = this.api.hap.Characteristic.AirQuality.FAIR;
-            } else if(pm10 <= 150) {
-                pm10Level = this.api.hap.Characteristic.AirQuality.INFERIOR;
-            } else {
-                pm10Level = this.api.hap.Characteristic.AirQuality.POOR;
-            }
-            values.push(pm10Level);
-        }
-        if(typeof pm25 !== 'undefined') {
-            // PM2.5 Air Quality
-            let pm25Level;
-            if(pm25 < 0) {
-                pm25Level = this.api.hap.Characteristic.AirQuality.UNKNOWN;
-            } else if(pm25 <= 5) {
-                pm25Level = this.api.hap.Characteristic.AirQuality.EXCELLENT;
-            } else if(pm25 <= 15) {
-                pm25Level = this.api.hap.Characteristic.AirQuality.GOOD;
-            } else if(pm25 <= 35) {
-                pm25Level = this.api.hap.Characteristic.AirQuality.FAIR;
-            } else if(pm25 <= 75) {
-                pm25Level = this.api.hap.Characteristic.AirQuality.INFERIOR;
-            } else {
-                pm25Level = this.api.hap.Characteristic.AirQuality.POOR;
-            }
-            values.push(pm25Level);
-        }
-        return values.length ? Math.max(...values) : this.api.hap.Characteristic.AirQuality.UNKNOWN;
+        return ctx.controlInfo.on ? particulateQuality(this.api, ctx.indoorAirQuality)
+            : this.api.hap.Characteristic.AirQuality.UNKNOWN;
     }
 
     getRotationSpeed(ctx: MarvelAirPurifierInterface) {
-        const values: string[] = Object.values(FanSpeed);
-        const fanSpeed = ctx.controlInfo.fanSpeed;
-        if(fanSpeed === FanSpeed.SHUTDOWN) {
-            return 0; // Invalid
-        }
-        return values.indexOf(fanSpeed) + 1; // 0 - invalid, 1 ~ 6 - valid
+        return fanLevel(ctx.controlInfo.fanSpeed);
     }
 
     async executeRotationCommand(ctx: MarvelAirPurifierInterface, command: PayloadCommand) {
@@ -560,25 +509,17 @@ export class MarvelAirPurifier extends Accessory<MarvelAirPurifierInterface> {
     }
 
     createCommandFromRotationSpeed(rotationSpeed: number): PayloadCommand | undefined {
-        switch (rotationSpeed) {
-            case 1: return { key: Field.MODE, value: Mode.SILENT };
-            case 2: return { key: Field.FAN_SPEED, value: FanSpeed.WEAK };
-            case 3: return { key: Field.FAN_SPEED, value: FanSpeed.MEDIUM };
-            case 4: return { key: Field.FAN_SPEED, value: FanSpeed.STRONG };
-            case 5: return { key: Field.MODE, value: Mode.TURBO };
-            case 6: return { key: Field.MODE, value: Mode.MY_PET };
-        }
-        return undefined;
+        return speedCommand(rotationSpeed);
     }
 
     getLightbulbBrightnessPercentage(ctx: MarvelAirPurifierInterface): number | undefined {
         if(typeof ctx.controlInfo?.lightbulbInfo?.brightness === 'undefined') {
             return undefined;
         }
-        return ctx.controlInfo.lightbulbInfo.brightness * LIGHTBULB_BRIGHTNESS_UNIT; // int32
+        return ctx.controlInfo.lightbulbInfo.brightness * BRIGHTNESS_STEP; // int32
     }
 
     getRotationSpeedPercentage(ctx: MarvelAirPurifierInterface): number {
-        return this.getRotationSpeed(ctx) * ROTATION_SPEED_UNIT; // float32
+        return this.getRotationSpeed(ctx) * SPEED_STEP; // float32
     }
 }

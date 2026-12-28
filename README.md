@@ -11,9 +11,9 @@ The plugin supports Homebridge 1.x starting at 1.8.0 and Homebridge 2.x. It uses
 
 Use Node.js 22.12 or later in the 22.x line, 24.x, or 26.x. Choose a version supported by your Homebridge release too. [Homebridge 2.6.0](https://github.com/homebridge/homebridge/blob/v2.6.0/package.json) requires at least 22.20 on the 22.x line.
 
-## Coway ID preview
+## Coway ID and IoCare+
 
-**Coway ID currently supports pairing and a read-only discovery check.** Applying it leaves cached accessories in HomeKit with their existing UUIDs, but readings and commands are unavailable. Keep a working legacy configuration in place if you need those features. Existing username/password configurations still select legacy sign-in and log a retirement warning. Coway ID never falls back to password sign-in.
+The Korean IoCare+ integration selects an air or water purifier driver from the device family and category reported by Coway. Model names appear in HomeKit. Product codes are never required for discovery. Existing username/password configurations still select legacy sign-in. Coway ID never falls back to password sign-in.
 
 Open the Coway plugin settings and select **Sign In**. The plugin uses the bundled public Coway client ID, so users do not enter an ID. Open the link or scan the QR code, match the code on Coway’s website, and approve there. Keep the settings window open. Select **Apply and Save** after approval and restart Homebridge. Saving enables device mode for Korea and removes the legacy credentials from this platform configuration. Devices registered only in the original IoCare app do not appear in IoCare+. Check model compatibility before changing any existing registration.
 
@@ -21,21 +21,32 @@ Legacy password sign-ins stop December 23, 2026 at 15:00 UTC, and legacy token r
 
 The settings server and Homebridge must share the same Homebridge storage and service account. The plugin keeps one client/account binding, installation UUID and token set in `homebridge-coway/session.json` under that storage. The directory and file use owner-only permissions on POSIX. Protect the file and backups as credentials. Never share or copy it between installations. **Sign In Again** renews the same account. **Sign Out** clears local credentials, tries remote revocation and retains the installation UUID. Sign out before changing account or client. Closing settings during pairing may require requesting a new code.
 
-### Device compatibility
+### Air purifier controls
 
-The original driver uses `iocareapi.iot.coway.com`, page zero of `user-devices`, `devices-conn`, per-device `control`, `home` and `filter-info`, plus `control-device` with a `funcList` and transaction codes. Coway ID uses the separate `iocare.iotsvc.coway.com` API.
+The MARVEL driver requires recognizable power, mode and fan speed readings. In Apple Home, select automatic or manual operation and adjust fan speed through six levels (Silent, Weak, Medium, Strong, Turbo and My Pet). Setting speed to zero turns the purifier off. A positive speed wakes the purifier and selects that level.
 
-Discovery requires an explicit `"region": "KOR"` setting. Korea is the only supported profile. The plugin sends `region: KOR` and `Accept-Language: ko-KR` only on read-only IoCare requests. It lists places with `countryCode=KR`, `langCd=ko` and `timezoneId=Asia/Seoul`, starting at page 1 with 20 records per page. It checks at most five place pages and the first device page for each recognized place.
+The display appears as a light with three brightness levels when reported. Setting brightness to zero turns off the display. Turning the display on can also power on the purifier.
 
-The settings page and logs distinguish no places, places with zero devices, unverified device records, incomplete discovery and failure. Zero devices requires a successful empty list and a zero device count for every place. This describes only what the regional API returned. The plugin does not infer device identity from a nonempty response. Device readings and commands remain disabled. Neither mode removes cached accessories based on a partial list.
+Air quality uses the worse PM2.5 or PM10 reading and falls back to the purifier’s reported grade. The plugin adds PM2.5, PM10, VOC density, temperature and humidity as measurements become available. A failed sensor request leaves the controls usable. Air purifier tests use simulated IoCare+ responses. The control mappings come from the existing MARVEL driver and still need confirmation on a paired air purifier.
+
+### Water purifier controls
+
+The DRIVER water purifier integration requires valid readings for both locks.
+
+| HomeKit lock | Locked | Unlocked |
+| --- | --- | --- |
+| Hot Water | Hot water lock enabled | Hot water lock disabled |
+| Cold Water | Cooling off | Cooling on |
+
+Cold Water follows the original plugin’s lock convention for the [cold water function](https://www.coway.com/core/product/fmanual/download/55#page=17). It does **not** isolate the water supply. Neither control dispenses water or changes the separate all-buttons lock. The old valve indicator is removed when a matching legacy accessory migrates because the reported volume can remain nonzero when the purifier is idle.
+
+### Updates and discovery
+
+The plugin checks connectivity and status every 30 seconds. Devices in the same family can expose different controls. Each driver checks the current status before sending a command and rejects unrecognized values. A HomeKit change sends one setting at a time and waits for a matching status reading. An offline purifier, unknown state, or unconfirmed command reports a communication failure. Check IoCare+ or the appliance before retrying a failed command. Live verification covers CHP-7210N discovery and reads. Command and readback tests use a simulated API.
+
+Select **Apply and Save** if a preview configuration still references an earlier client after pairing. Restart Homebridge after saving. The plugin uses `"region": "KOR"` and reads up to five pages of places and five pages of devices per place, with 20 records per page. It checks the inventory again every five minutes. Unsupported, conflicting or incomplete records cannot enable controls. Matching purifiers retain their accessory UUIDs and reuse compatible HomeKit services. Unmatched cached accessories stay unavailable.
 
 Run `npm ci` and `npm test` for the offline suite.
-
-### Live validation checklist
-
-1. Back up the configuration and accessory cache. Use a separate test bridge. Signing in affects a real Coway account.
-2. Check cancel and approval, then save and restart. Confirm the same installation and cached UUIDs survive. Compare the discovery result with IoCare. Confirm writes fail and no secrets appear in logs or configuration.
-3. Check token refresh, rotation, reconnect and explicit sign-out. Verify the device and control schemas with sanitized samples before enabling any commands. Restore the backup to roll back.
 
 ## Legacy driver coverage
 

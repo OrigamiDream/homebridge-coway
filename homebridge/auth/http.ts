@@ -1,4 +1,5 @@
 import {request} from "node:https";
+import {Control, encodeControl} from "../accessories/iocare-profiles";
 
 export const PROVIDER_ORIGIN = "https://id.coway.com";
 export const DISCOVERY_URL = PROVIDER_ORIGIN + "/r2/authorization/.well-known/openid-configuration";
@@ -14,6 +15,7 @@ export type Send = (url: string, options?: {
     form?: Record<string, string>;
     bearer?: string;
     region?: "KOR";
+    command?: Control;
     signal?: AbortSignal;
 }) => Promise<Reply>;
 
@@ -30,20 +32,25 @@ export function providerUrl(value: unknown): string {
 }
 
 // Never follow redirects, attach ambient credentials, or propagate HTTP errors with request data.
-export const send: Send = (target, {form, bearer, region, signal} = {}) => {
+export const send: Send = (target, {form, bearer, region, command, signal} = {}) => {
     const url = new URL(target);
-    if (bearer !== undefined || region !== undefined) {
-        const route = /^\/api\/v1\/com\/places(?:\/([1-9]\d*)\/devices)?$/.exec(url.pathname);
-        if (!bearer || form !== undefined || region !== "KOR" || url.origin !== IOCARE || !route ||
-            (route[1] && !Number.isSafeInteger(Number(route[1]))) || url.username || url.password || url.hash) {
+    if (bearer !== undefined || region !== undefined || command !== undefined) {
+        const listing = /^\/api\/v1\/com\/places(?:\/([1-9]\d*)\/devices)?$/.exec(url.pathname);
+        const status = /^\/api\/v1\/com\/devices\/[A-Z0-9]{18}\/(?:connection|status|sensor)$/.test(url.pathname);
+        const control = /^\/api\/v1\/com\/places\/([1-9]\d*)\/devices\/[A-Z0-9]{18}\/control-status$/.exec(url.pathname);
+        const place = listing?.[1] ?? control?.[1];
+        if (!bearer || form !== undefined || region !== "KOR" || url.origin !== IOCARE ||
+            (command === undefined ? !listing && !status : !control) || (!listing && url.search) ||
+            (place && !Number.isSafeInteger(Number(place))) || url.username || url.password || url.hash) {
             throw new Error("Invalid IoCare request");
         }
     } else {
         providerUrl(target);
     }
-    const data = form && new URLSearchParams(form).toString();
+    const data = command !== undefined ? JSON.stringify(encodeControl(command)) : form && new URLSearchParams(form).toString();
     const headers: Record<string, string> = {Accept: "application/json"};
-    if (data) headers["Content-Type"] = "application/x-www-form-urlencoded";
+    if (form) headers["Content-Type"] = "application/x-www-form-urlencoded";
+    if (command) headers["Content-Type"] = "application/json";
     if (bearer && region === "KOR") {
         headers.Authorization = "Bearer " + bearer;
         headers.region = "KOR";
@@ -53,7 +60,7 @@ export const send: Send = (target, {form, bearer, region, signal} = {}) => {
     return new Promise((resolve, reject) => {
         const fail = () => reject(new TransportError());
         const req = request(url, {
-            method: form ? "POST" : "GET", headers, signal,
+            method: form || command ? "POST" : "GET", headers, signal,
             rejectUnauthorized: true, minVersion: "TLSv1.2"
         }, res => {
             const chunks: Buffer[] = [];
@@ -69,7 +76,8 @@ export const send: Send = (target, {form, bearer, region, signal} = {}) => {
                 try {
                     body = JSON.parse(Buffer.concat(chunks).toString());
                 } catch {
-                    // Revocation may be empty. Only callers expecting JSON require a body.
+                    // Some successful writes and revocations have an empty response.
+                    if (command && size) return fail();
                 }
                 resolve({status: res.statusCode || 0, body});
             });

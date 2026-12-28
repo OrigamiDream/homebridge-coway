@@ -1,40 +1,36 @@
+import {createHash} from "node:crypto";
 import type {API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig} from "homebridge";
 import {AccessToken, CowayService} from "./coway";
 import {CowayConfig} from "./interfaces/config";
 import {Accessory, AccessoryInterface} from "./accessories/accessory";
 import {Constants, DeviceType, IoCareEndpoint} from "./enumerations";
-import {MarvelAirPurifier} from "./accessories/air-purifiers/marvel-air-purifier";
-import {DriverWaterPurifier} from "./accessories/water-purifiers/driver-water-purifier";
+import {accessoryRegistry, IoCareAccessory} from "./accessories/registry";
 import {Device} from "./interfaces/device";
 import {CowayId} from "./auth/coway-id";
 import {COWAY_PUBLIC_CLIENT_ID} from "./auth/public-client";
 import {Reconnect} from "./auth/http";
 import {DiscoveryStatus, SessionStore, validClient} from "./auth/store";
-import {IoCareDiscovery} from "./iocare";
+import {IoCareClient, IoCareDevice} from "./iocare";
 
 const discoveryMessages: Record<DiscoveryStatus, string> = {
     no_places: "IoCare returned no places for Korea.",
     empty: "IoCare returned places with zero devices for Korea.",
-    unmapped: "IoCare returned device records. Their format is unverified.",
+    unmapped: "IoCare returned only unsupported or unverified devices.",
+    supported: "IoCare found a water purifier.",
+    air: "IoCare found an air purifier.",
+    mixed: "IoCare found air and water purifiers.",
     incomplete: "IoCare discovery was incomplete or inconsistent. Check the selected region.",
     failed: "IoCare discovery failed or returned an unsupported response."
 };
-
-type AccessoryTypes =
-    typeof DriverWaterPurifier |
-    typeof MarvelAirPurifier;
 
 export class CowayPlatform implements DynamicPlatformPlugin {
 
     private readonly service: CowayService;
     private readonly config?: CowayConfig;
     private readonly accessories: Accessory<AccessoryInterface>[] = [];
+    private readonly cached = new Map<string, PlatformAccessory>();
+    private readonly purifiers = new Map<string, IoCareAccessory>();
     private readonly unidentifiedUUIDs = new Set<string>();
-    private readonly accessoryRegistry: { [deviceType in DeviceType]: AccessoryTypes } = {
-        [DeviceType.DRIVER_WATER_PURIFIER]: DriverWaterPurifier,
-        [DeviceType.MARVEL_AIR_PURIFIER]: MarvelAirPurifier
-    };
-
     private accessToken?: AccessToken;
     private timer?: NodeJS.Timeout;
     private stopped = false;
@@ -47,6 +43,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         api.on("shutdown", () => {
             this.stopped = true;
             clearTimeout(this.timer);
+            this.stopPurifiers();
         });
 
         const legacy = config.authMode === "legacy" ||
@@ -82,44 +79,104 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         });
     }
 
+    private stopPurifiers() {
+        for (const driver of this.purifiers.values()) driver.stop();
+        this.purifiers.clear();
+    }
+
+    private reconcile(client: IoCareClient, pairing: string, account: string, devices: IoCareDevice[]) {
+        const matched = new Set<string>();
+        for (const device of devices) {
+            // The old barcode and the IoCare+ serial identify the same appliance.
+            const uuid = this.api.hap.uuid.generate(device.serial);
+            const cached = this.cached.get(uuid);
+            const {deviceType: type, bindingPrefix} = device.profile;
+            const identity = bindingPrefix + account + ":" + device.serial;
+            const binding = createHash("sha256").update(identity).digest("hex");
+            if (cached) {
+                const {ioCareBinding, deviceType, deviceInfo} = cached.context;
+                const legacyMatch = deviceType === type && deviceInfo?.barcode === device.serial;
+                if (ioCareBinding === undefined ? !legacyMatch : ioCareBinding !== binding) {
+                    this.log.warn("Cached purifier identity does not match. Controls remain disabled.");
+                    continue;
+                }
+            }
+            matched.add(uuid);
+            const existing = this.purifiers.get(uuid);
+            if (existing?.device.placeId === device.placeId && existing.device.profile === device.profile &&
+                existing.device.model === device.model) continue;
+            existing?.stop();
+            const accessory = cached ?? new this.api.platformAccessory(device.name, uuid);
+            const Driver = accessoryRegistry[type].iocare;
+            const driver = new Driver(this.api, client, device, pairing, accessory);
+            const migrated = cached && cached.context.ioCareBinding === undefined;
+            accessory.context = {ioCareBinding: binding};
+            if (!cached) {
+                this.api.registerPlatformAccessories(Constants.PLUGIN_NAME, Constants.PLATFORM_NAME, [accessory]);
+                this.cached.set(uuid, accessory);
+            } else if (migrated) {
+                this.api.updatePlatformAccessories([accessory]);
+            }
+            this.purifiers.set(uuid, driver);
+        }
+        // Keep the HomeKit UUID reserved if a device disappears or moves.
+        for (const [uuid, driver] of this.purifiers) {
+            if (matched.has(uuid)) continue;
+            driver.stop();
+            this.purifiers.delete(uuid);
+        }
+    }
+
     private async observePairing(clientId: string, region: "KOR") {
         const auth = new CowayId(new SessionStore(this.api.user.storagePath()));
-        const discovery = new IoCareDiscovery(auth, clientId, region);
+        const client = new IoCareClient(auth, clientId, region);
         let lastPairing: string | undefined;
+        let nextDiscovery = 0;
         let lastMessage: string | undefined;
         const check = async () => {
             try {
                 const session = await auth.authorized(clientId);
-                if (lastPairing !== session.pairing) {
+                if (this.stopped) return;
+                if (lastPairing !== session.pairing) this.stopPurifiers();
+                if (lastPairing !== session.pairing || Date.now() >= nextDiscovery) {
                     let result: DiscoveryStatus;
+                    let devices: IoCareDevice[] = [];
                     try {
-                        result = await discovery.inspect(session.pairing);
+                        ({status: result, devices} = await client.inspect(session.pairing));
                     } catch (error) {
                         if (error instanceof Reconnect) throw error;
                         result = "failed";
                     }
+                    if (this.stopped) return;
                     if (session.discovery !== result) {
                         await auth.store.update(state => {
                             if (state.session?.pairing !== session.pairing) throw new Reconnect();
                             state.session.discovery = result;
                         });
                     }
-                    const message = discoveryMessages[result] + " Cached readings and controls remain disabled.";
+                    if (this.stopped) return;
+                    this.reconcile(client, session.pairing, session.account, devices);
+                    const message = discoveryMessages[result];
+                    const retry = result === "failed" || result === "incomplete";
                     if (message !== lastMessage) {
-                        if (result === "failed" || result === "incomplete") this.log.warn(message);
+                        if (retry) this.log.warn(message);
                         else this.log.info(message);
                     }
                     lastMessage = message;
-                    if (result !== "failed" && result !== "incomplete") lastPairing = session.pairing;
+                    lastPairing = session.pairing;
+                    nextDiscovery = Date.now() + (retry ? 60000 : 300000);
                 }
+                await Promise.all([...this.purifiers.values()].map(driver => driver.refresh()));
             } catch (error) {
+                this.stopPurifiers();
+                lastPairing = undefined;
                 const message = error instanceof Reconnect
                     ? "Pair or reconnect Coway ID in plugin settings. Cached devices remain unavailable."
                     : "Coway ID or IoCare response unavailable or unsupported. Cached devices remain unavailable.";
                 if (message !== lastMessage) this.log.warn(message);
                 lastMessage = message;
             }
-            if (!this.stopped) this.timer = setTimeout(check, 60000);
+            if (!this.stopped) this.timer = setTimeout(check, this.purifiers.size ? 30000 : 60000);
         };
         await check();
     }
@@ -145,6 +202,8 @@ export class CowayPlatform implements DynamicPlatformPlugin {
         for (const service of accessory.services) {
             if (service.UUID === this.api.hap.Service.AccessoryInformation.UUID) continue;
             for (const characteristic of service.characteristics) {
+                // A cached service's static name must remain readable across restarts.
+                if (characteristic.UUID === this.api.hap.Characteristic.Name.UUID) continue;
                 if (unavailable) characteristic.onGet(reject).onSet(reject);
                 else {
                     characteristic.removeOnGet();
@@ -157,9 +216,12 @@ export class CowayPlatform implements DynamicPlatformPlugin {
     configureAccessory(platformAccessory: PlatformAccessory) {
         this.setUnavailable(platformAccessory, true);
         const context = platformAccessory.context as AccessoryInterface;
-        if (!this.config) return;
+        if (!this.config) {
+            this.cached.set(platformAccessory.UUID, platformAccessory);
+            return;
+        }
 
-        const accessoryType = this.accessoryRegistry[<DeviceType> context.deviceType];
+        const accessoryType = accessoryRegistry[<DeviceType> context.deviceType]?.legacy;
         if (!accessoryType || !context.deviceInfo?.barcode) {
             // Homebridge still owns this UUID even when no driver can restore it.
             this.unidentifiedUUIDs.add(platformAccessory.UUID);
@@ -218,7 +280,7 @@ export class CowayPlatform implements DynamicPlatformPlugin {
             return;
         }
         if(!this.accessories.find(accessory => accessory.getPlatformAccessory().UUID === uuid)) {
-            const accessoryType = this.accessoryRegistry[deviceType];
+            const accessoryType = accessoryRegistry[deviceType]?.legacy;
             if(!accessoryType) {
                 this.log.warn("The accessory is not supported: %s (%d)", deviceInfo.dvcNick, deviceInfo.dvcTypeCd);
                 return;
