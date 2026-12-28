@@ -281,3 +281,26 @@ test('rediscovery disables a missing device, then restores the same accessory wi
     assert.equal((await pairing()).discovery, 'supported');
     assert.deepEqual(writes, []);
 });
+
+test('an error alongside lock attributes cannot authorize an unlock or confirm a command', async t => {
+    const {start, cloud, writes, lock, driver} = await scenario(t);
+    await start();
+    const hot = lock('hot');
+    const statusInfo = {attributes: cloud.attributes};
+    for (const response of [
+        {...success({statusInfo}), header: {error_code: 'offline'}},
+        success({statusInfo, header: {error_code: 'unavailable'}}),
+        {...success({statusInfo}), error: 'offline'}
+    ]) {
+        cloud.status = () => response;
+        await assert.rejects(hot.target.handleSetRequest(0), unavailable);
+        await assert.rejects(hot.current.handleGetRequest(), unavailable);
+    }
+    assert.deepEqual(writes, []);
+    cloud.status = () => success({statusInfo, header: writes.length ? {error_code: 'offline'} : {}});
+    await driver().refresh();
+    assert.equal(await hot.current.handleGetRequest(), 1);
+    await assert.rejects(hot.target.handleSetRequest(0), unavailable);
+    await assert.rejects(hot.current.handleGetRequest(), unavailable);
+    assert.equal(writes.length, 1);
+});

@@ -80,7 +80,13 @@ export class IoCareClient {
         await this.checkPairing(pairing);
         signal?.throwIfAborted();
         if (command && (reply.status === 204 || reply.status === 200) && reply.body === undefined) return;
-        return success(reply);
+        const body = success(reply);
+        // A successful HTTP response can still carry an appliance error and stale attributes.
+        // Reject these on both the preflight and confirmation reads as well as the write.
+        if (body.header?.error_code || body.data?.header?.error_code || body.error) {
+            throw new Error("IoCare request failed");
+        }
+        return body;
     }
 
     async readStatus(device: IoCareDevice, pairing: string, signal: AbortSignal): Promise<unknown> {
@@ -112,8 +118,7 @@ export class IoCareClient {
         const url = PLACES + "/" + device.placeId + "/devices/" + device.serial + "/control-status";
         const body = await this.request(url, pairing, signal, command);
         // Even an accepted command needs a separate, matching status read.
-        if (body !== undefined && (body.code !== "S1000" || body.header?.error_code ||
-            body.data?.header?.error_code || body.error)) throw new Error("Purifier rejected command");
+        if (body !== undefined && body.code !== "S1000") throw new Error("Purifier rejected command");
     }
 
     async inspect(pairing: string): Promise<Inventory> {

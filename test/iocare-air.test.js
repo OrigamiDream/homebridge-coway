@@ -225,7 +225,8 @@ test('MARVEL can migrate its old UUID, survive a cache restart, and reject a con
     s.platform.configureAccessory(item);
     await s.start();
     assert.deepEqual(s.registered, []);
-    assert.deepEqual(s.updates, [item]);
+    // Save the migrated binding, then the optional services added by the first successful poll.
+    assert.deepEqual(s.updates, [item, item]);
     assert.equal(item.getService(S.AirPurifier), existing);
     assert.equal(await controls(s.api, item).power.handleGetRequest(), 1);
 
@@ -301,5 +302,46 @@ test('missing capabilities cannot trigger a wake or display change through cache
     await s.poll();
     await assert.rejects(s.current.handleGetRequest(), unavailable);
     await assert.rejects(s.speed.handleSetRequest(50), unavailable);
+    assert.deepEqual(s.writes, []);
+});
+
+test('a missing brightness register cannot be used to switch off the display', async t => {
+    const s = await setup(t);
+    delete s.cloud.air['0031'];
+    await assert.rejects(s.brightness.handleSetRequest(0), unavailable);
+    assert.deepEqual(s.writes, []);
+    await s.poll();
+    assert.equal(await s.light.handleGetRequest(), true);
+    await assert.rejects(s.brightness.handleGetRequest(), unavailable);
+    await s.light.handleSetRequest(false);
+    await assert.rejects(s.brightness.handleGetRequest(), unavailable);
+    expectWrites(s.writes, [{'0007': '3'}]);
+});
+
+test('losing brightness after waking the purifier stops the display change', async t => {
+    const s = await setup(t);
+    Object.assign(s.cloud.air, {'0001': 0, '0003': 99, '0007': 3});
+    const apply = s.cloud.airCommand;
+    s.cloud.airCommand = function(command) {
+        const result = apply.call(this, command);
+        delete this.air['0031'];
+        return result;
+    };
+    await assert.rejects(s.brightness.handleSetRequest(100), unavailable);
+    expectWrites(s.writes, [{'0001': '1'}]);
+});
+
+test('Homebridge persists optional services discovered after registration only when the layout changes', async t => {
+    const s = await scenario(t, [airDevice]);
+    s.cloud.airConnected = false;
+    await s.start();
+    assert.deepEqual(s.updates, []);
+    const [item] = s.registered;
+    s.cloud.airConnected = true;
+    const poll = () => s.driver(airSerial).refresh();
+    await poll();
+    assert.deepEqual(s.updates, [item]);
+    await poll();
+    assert.deepEqual(s.updates, [item]);
     assert.deepEqual(s.writes, []);
 });

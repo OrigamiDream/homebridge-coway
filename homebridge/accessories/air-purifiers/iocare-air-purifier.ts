@@ -72,7 +72,7 @@ export class IoCareAirPurifier extends IoCarePurifier<AirStatus, AirCommand> {
         const item = this.accessory;
         if (!this.display && (state?.light !== undefined || item.getService(Service.Lightbulb))) {
             this.display = item.getService(Service.Lightbulb) ?? item.addService(new Service.Lightbulb("Display"));
-            this.bind(this.display.getCharacteristic(C.On), s => s.on && s.light)
+            this.bind(this.display.getCharacteristic(C.On), s => s.light === undefined ? undefined : s.on && s.light)
                 .onSet(value => {
                     if (typeof value !== "boolean") throw this.invalid();
                     return this.change((s, signal) => this.light(s, value, signal));
@@ -82,8 +82,8 @@ export class IoCareAirPurifier extends IoCarePurifier<AirStatus, AirCommand> {
             const brightness = this.display.getCharacteristic(C.Brightness);
             if (!this.readings.has(brightness)) {
                 this.bind(brightness, s => {
-                    if (!s.on || s.light === false) return 0;
-                    return s.light && s.brightness !== undefined ? s.brightness * BRIGHTNESS_STEP : undefined;
+                    if (s.brightness === undefined || s.light === undefined) return undefined;
+                    return s.on && s.light ? s.brightness * BRIGHTNESS_STEP : 0;
                 }).setProps({format: Formats.FLOAT, minValue: 0, maxValue: 100, minStep: BRIGHTNESS_STEP})
                     .onSet(value => this.setBrightness(value));
             }
@@ -118,7 +118,12 @@ export class IoCareAirPurifier extends IoCarePurifier<AirStatus, AirCommand> {
 
     protected update(state?: AirStatus) {
         if (!state?.on) this.sensors = {};
-        if (state) this.addOptionalServices(state);
+        if (state) {
+            const previousSize = this.readings.size;
+            this.addOptionalServices(state);
+            // Optional services and characteristics may first appear after registration.
+            if (this.readings.size !== previousSize) this.api.updatePlatformAccessories([this.accessory]);
+        }
         for (const [characteristic, read] of this.readings) {
             const value = state && read(state);
             characteristic.updateValue(value ?? this.unavailable());
@@ -165,11 +170,13 @@ export class IoCareAirPurifier extends IoCarePurifier<AirStatus, AirCommand> {
         });
     }
 
-    private async light(before: AirStatus, on: boolean, signal: AbortSignal) {
+    private async light(before: AirStatus, on: boolean, signal: AbortSignal, requireBrightness = false) {
+        const supportsChange = (state: AirStatus) => state.light !== undefined &&
+            (!requireBrightness || state.brightness !== undefined);
+        if (!supportsChange(before)) throw this.unavailable();
         if (!before.on && !on) return before;
-        if (before.light === undefined) throw this.unavailable();
         const s = await this.power(before, true, signal);
-        if (s.light === undefined) throw this.unavailable();
+        if (!supportsChange(s)) throw this.unavailable();
         return this.set(s, {key: Field.LIGHT, value: on ? Light.ON : Light.OFF},
             next => next.on && next.light === on, signal);
     }
@@ -177,8 +184,7 @@ export class IoCareAirPurifier extends IoCarePurifier<AirStatus, AirCommand> {
     private setBrightness(value: CharacteristicValue) {
         const level = this.step(value, BRIGHTNESS_STEP);
         return this.change(async (before, signal) => {
-            if (level && before.brightness === undefined) throw this.unavailable();
-            const s = await this.light(before, level !== 0, signal);
+            const s = await this.light(before, level !== 0, signal, true);
             if (!level) return s;
             if (s.brightness === undefined) throw this.unavailable();
             const brightness = (["1", "2", "3"] as const)[level - 1];
