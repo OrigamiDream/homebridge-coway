@@ -7,7 +7,7 @@ const { CowayId } = require('../dist/auth/coway-id');
 const { SessionStore } = require('../dist/auth/store');
 const { DeviceFlow } = require('../dist/auth/device-flow');
 const { Reconnect, TransportError, send } = require('../dist/auth/http');
-const { IoCareDiscovery } = require('../dist/iocare');
+const { IoCareClient } = require('../dist/iocare');
 const {clientId, discoveryUrl, metadata, code, tokens, ok, failure, provider, gate, until, fixture,
     ISSUER, IOCARE, DEVICE_GRANT} = require('./fixtures');
 
@@ -217,7 +217,7 @@ test('expiry and concurrent 401s share one refresh, persist rotation, retain omi
     const other = new CowayId(new SessionStore(root), auth.request);
     await Promise.all([auth, auth, other, other].map(id => id.authorized(clientId)));
     assert.deepEqual(refreshes, ['PRIVATE_REFRESH']);
-    const probe = new IoCareDiscovery(auth, clientId, 'KOR');
+    const probe = new IoCareClient(auth, clientId, 'KOR');
     const {pairing} = await auth.current(clientId);
     const results = await Promise.allSettled([probe.inspect(pairing), probe.inspect(pairing)]);
     assert.equal(results.every(r => r.status === 'rejected'), true);

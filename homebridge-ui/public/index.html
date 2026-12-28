@@ -52,7 +52,10 @@
     const discovery = {
         no_places: 'No places found in IoCare+.',
         empty: 'No devices found. Only devices registered in IoCare+ can appear here.',
-        unmapped: 'Devices found. Controls are unavailable.',
+        unmapped: 'No supported purifiers found.',
+        air: 'Air purifier found.',
+        mixed: 'Air and water purifiers found. Locking Cold Water turns cooling off.',
+        supported: 'Water purifier found. Hot Water controls the hot water lock. Locking Cold Water turns cooling off.',
         incomplete: 'Device discovery was incomplete.',
         failed: 'Device discovery failed.'
     };
@@ -66,8 +69,8 @@
         if (phase === 'connected') {
             if (!configured) {
                 message = saved.username || saved.password
-                    ? 'Saving replaces the previous sign-in. Device controls are unavailable.'
-                    : 'Save to check for devices. Controls are unavailable.';
+                    ? 'Saving replaces the previous sign-in and checks for air and water purifiers.'
+                    : 'Save to check for devices in IoCare+.';
             } else if (discovery[result.discovery]) {
                 message += ' ' + discovery[result.discovery];
             }

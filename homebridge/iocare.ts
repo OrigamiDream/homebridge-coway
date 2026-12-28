@@ -1,10 +1,11 @@
-import {CowayId} from "./auth/coway-id";
-import {IOCARE, success} from "./auth/http";
+import {CowayId, refreshExpired} from "./auth/coway-id";
+import {IOCARE, Reconnect, success} from "./auth/http";
 import type {DiscoveryStatus} from "./auth/store";
+import {Control, IoCareProfile, resolveProfile} from "./accessories/iocare-profiles";
 
 const PLACES = IOCARE + "/api/v1/com/places";
 const PAGE_SIZE = 20;
-const MAX_PLACE_PAGES = 5;
+const MAX_PAGES = 5;
 
 function count(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -34,53 +35,144 @@ function parsePage(body: any, index: number, route: "places" | "devices") {
     return {content, total, pages, limit};
 }
 
-export class IoCareDiscovery {
+export interface IoCareDevice {
+    serial: string;
+    placeId: number;
+    name: string;
+    model: string;
+    profile: IoCareProfile;
+}
+
+interface Inventory {
+    status: DiscoveryStatus;
+    devices: IoCareDevice[];
+}
+
+function supported(row: any, placeId: number): IoCareDevice | undefined {
+    if (row?.placeId !== placeId || !count(row.dvcSeq) || !row.dvcSeq ||
+        typeof row.deviceSerial !== "string" || !/^[A-Z0-9]{18}$/.test(row.deviceSerial) ||
+        (row.isExternalPlatform !== null && row.isExternalPlatform !== false)) return;
+    const profile = resolveProfile(row.familyId, row.categoryCode);
+    if (!profile) return;
+    const model = (typeof row.productModel === "string" && row.productModel.trim()) || profile.defaultModel;
+    const name = (typeof row.dvcNick === "string" && row.dvcNick.trim()) || "Coway " + model;
+    return {serial: row.deviceSerial, placeId, name, model, profile};
+}
+
+export class IoCareClient {
     constructor(private readonly auth: CowayId, private readonly clientId: string, private readonly region: "KOR") {}
 
-    private async get(url: string, pairing: string) {
-        const session = await this.auth.authorized(this.clientId, pairing);
-        let reply = await this.auth.request(url, {bearer: session.access, region: this.region});
-        if (reply.status === 401) {
-            const fresh = await this.auth.authorized(this.clientId, pairing, session.revision);
-            reply = await this.auth.request(url, {bearer: fresh.access, region: this.region});
-        }
-        await this.auth.current(this.clientId, pairing);
-        return success(reply);
+    async checkPairing(pairing: string) {
+        if (refreshExpired(await this.auth.current(this.clientId, pairing))) throw new Reconnect();
     }
 
-    async inspect(pairing: string): Promise<DiscoveryStatus> {
+    private async request(url: string, pairing: string, signal?: AbortSignal, command?: Control) {
+        signal?.throwIfAborted();
+        const session = await this.auth.authorized(this.clientId, pairing);
+        signal?.throwIfAborted();
+        let reply = await this.auth.request(url, {bearer: session.access, region: this.region, signal, command});
+        // A POST may already have reached the purifier. Never replay it.
+        if (!command && reply.status === 401 && !url.endsWith("/sensor")) {
+            const fresh = await this.auth.authorized(this.clientId, pairing, session.revision);
+            signal?.throwIfAborted();
+            reply = await this.auth.request(url, {bearer: fresh.access, region: this.region, signal});
+        }
+        await this.checkPairing(pairing);
+        signal?.throwIfAborted();
+        if (command && (reply.status === 204 || reply.status === 200) && reply.body === undefined) return;
+        const body = success(reply);
+        // A successful HTTP response can still carry an appliance error and stale attributes.
+        // Reject these on both the preflight and confirmation reads as well as the write.
+        if (body.header?.error_code || body.data?.header?.error_code || body.error) {
+            throw new Error("IoCare request failed");
+        }
+        return body;
+    }
+
+    async readStatus(device: IoCareDevice, pairing: string, signal: AbortSignal): Promise<unknown> {
+        const base = IOCARE + "/api/v1/com/devices/" + device.serial;
+        const connection = await this.request(base + "/connection", pairing, signal);
+        if (connection.code !== "S1000" || connection.data?.isConnection !== true) {
+            throw new Error("Purifier unavailable");
+        }
+        const status = await this.request(base + "/status", pairing, signal);
+        if (status.code !== "S1000") throw new Error("Purifier status unavailable");
+        return status.data?.statusInfo?.attributes;
+    }
+
+    async readSensors(device: IoCareDevice, pairing: string, signal: AbortSignal): Promise<unknown> {
+        // The optional sensor endpoint can be unavailable to an otherwise valid
+        // pairing. Keep its timeout and authorization failures local to this read.
+        const url = IOCARE + "/api/v1/com/devices/" + device.serial + "/sensor";
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+        const reply = await this.request(url, pairing, deadline).catch(async () => {
+            signal.throwIfAborted();
+            await this.checkPairing(pairing);
+        });
+        return reply?.code === "S1000" ? reply.data?.sensorInfo?.attributes : undefined;
+    }
+
+    async control(device: IoCareDevice, pairing: string, setting: unknown, signal: AbortSignal) {
+        // The caller supplies a setting. Only the discovered profile selects the encoder.
+        const command = {deviceType: device.profile.deviceType, setting};
+        const url = PLACES + "/" + device.placeId + "/devices/" + device.serial + "/control-status";
+        const body = await this.request(url, pairing, signal, command);
+        // Even an accepted command needs a separate, matching status read.
+        if (body !== undefined && body.code !== "S1000") throw new Error("Purifier rejected command");
+    }
+
+    async inspect(pairing: string): Promise<Inventory> {
         if (this.region !== "KOR") throw new Error("Unsupported IoCare region");
+        const incomplete: Inventory = {status: "incomplete", devices: []};
         const places = new Map<number, number>();
         let expectedTotal: number | undefined;
         let expectedLimit: number | undefined;
-        for (let index = 1; index <= MAX_PLACE_PAGES; index++) {
+        for (let index = 1; index <= MAX_PAGES; index++) {
             const query = new URLSearchParams({
                 countryCode: "KR", langCd: "ko", timezoneId: "Asia/Seoul",
                 pageIndex: String(index), pageSize: String(PAGE_SIZE)
             });
-            const page = parsePage(await this.get(PLACES + "?" + query, pairing), index, "places");
-            if (page.pages > MAX_PLACE_PAGES || (index > 1 &&
-                (page.total !== expectedTotal || page.limit !== expectedLimit))) return "incomplete";
+            const page = parsePage(await this.request(PLACES + "?" + query, pairing), index, "places");
+            if (page.pages > MAX_PAGES || (index > 1 &&
+                (page.total !== expectedTotal || page.limit !== expectedLimit))) return incomplete;
             expectedTotal = page.total;
             expectedLimit = page.limit;
             for (const place of page.content) {
                 if (!count(place?.placeId) || !place.placeId || !count(place.deviceCnt) ||
                     place.region !== "KOR" || place.countryCode !== "KR" || place.timezoneId !== "Asia/Seoul" ||
-                    places.has(place.placeId)) return "incomplete";
+                    places.has(place.placeId)) return incomplete;
                 places.set(place.placeId, place.deviceCnt);
             }
             if (index >= page.pages) break;
         }
-        if (!places.size) return "no_places";
+        if (!places.size) return {status: "no_places", devices: []};
 
-        // Only an empty device list is understood. Stop at the first nonempty
-        // page without interpreting device fields or attempting state/control calls.
+        const devices: IoCareDevice[] = [];
+        const serials = new Set<string>();
+        let found = false;
         for (const [placeId, reported] of places) {
-            const url = PLACES + "/" + placeId + "/devices?pageIndex=1&pageSize=" + PAGE_SIZE;
-            const page = parsePage(await this.get(url, pairing), 1, "devices");
-            if (page.total !== reported) return "incomplete";
-            if (page.content.length) return "unmapped";
+            let limit: number | undefined;
+            for (let index = 1; index <= MAX_PAGES; index++) {
+                const url = PLACES + "/" + placeId + "/devices?pageIndex=" + index + "&pageSize=" + PAGE_SIZE;
+                const page = parsePage(await this.request(url, pairing), index, "devices");
+                if (page.total !== reported || page.pages > MAX_PAGES ||
+                    (limit !== undefined && page.limit !== limit)) return incomplete;
+                limit = page.limit;
+                for (const row of page.content) {
+                    found = true;
+                    if (typeof row?.deviceSerial === "string") {
+                        if (serials.has(row.deviceSerial)) return incomplete;
+                        serials.add(row.deviceSerial);
+                    }
+                    const device = supported(row, placeId);
+                    if (device) devices.push(device);
+                }
+                if (index >= page.pages) break;
+            }
         }
-        return "empty";
+        if (!devices.length) return {status: found ? "unmapped" : "empty", devices};
+        const first = devices[0].profile.discoveryStatus;
+        const mixed = devices.some(device => device.profile.discoveryStatus !== first);
+        return {status: mixed ? "mixed" : first, devices};
     }
 }

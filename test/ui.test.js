@@ -185,3 +185,38 @@ test('polling preserves the text node backing the visible approval code', async 
     await elements.cancel.onclick();
     assert.equal(codeNode.value, '');
 });
+
+test('a saved preview override can switch to the paired public client and describe both lock controls', async () => {
+    let saved = {platform: 'Coway', authMode: 'device', region: 'KOR', clientId};
+    let discovery = 'supported';
+    const html = readFileSync(require.resolve('../homebridge-ui/public/index.html'), 'utf8');
+    const homebridge = {
+        getPluginConfig: async () => [saved],
+        updatePluginConfig: async ([next]) => {saved = next;},
+        savePluginConfig: async () => {},
+        async request(path, body) {
+            assert.equal(path, '/status');
+            return body.clientId ? {phase: 'other_client'} :
+                {phase: 'connected', paired: true, bound: true, discovery};
+        }
+    };
+    const elements = Object.fromEntries(Array.from(html.matchAll(/id="(\w+)"/g), ([, id]) =>
+        [id, {removeAttribute(key) {delete this[key];}}]));
+    const open = () => runInNewContext(html.match(/<script>([\s\S]+)<\/script>/)[1], {
+        homebridge, document: {getElementById: id => elements[id]}, clearTimeout, setTimeout
+    });
+    await open();
+    assert.equal(elements.apply.hidden, false);
+    await elements.apply.onclick();
+    assert.equal(saved.clientId, undefined);
+    await open();
+    assert.match(elements.status.textContent, /Water purifier found.*Hot Water.*Cold Water.*cooling off/);
+    discovery = 'air';
+    await open();
+    assert.match(elements.status.textContent, /Air purifier found/);
+    assert.doesNotMatch(elements.status.textContent, /Water purifier|Cold Water/);
+    discovery = 'mixed';
+    await open();
+    assert.match(elements.status.textContent, /Air and water purifiers found.*Cold Water.*cooling off/);
+    assert.equal(elements.apply.hidden, true);
+});

@@ -3,7 +3,7 @@ import {chmod, lstat, mkdir, open, readFile, rename, unlink} from "node:fs/promi
 import {join} from "node:path";
 import {lock} from "proper-lockfile";
 
-const discoveryStatuses = ["no_places", "empty", "unmapped", "incomplete", "failed"] as const;
+const discoveryStatuses = ["no_places", "empty", "unmapped", "supported", "air", "mixed", "incomplete", "failed"] as const;
 export type DiscoveryStatus = typeof discoveryStatuses[number];
 
 export interface Session {
